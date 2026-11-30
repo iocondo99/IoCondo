@@ -441,8 +441,7 @@ verify_jwt = false
 verify_jwt = false
 
 # Creazione account amministratore per un nuovo condominio (solo super amministratore)
-# verify_jwt = false come invita-utente: il token lo verifica la funzione (requireUser) e così
-# la richiesta preliminare CORS del browser non viene bloccata dal gateway.
+# Il token lo verifica la funzione stessa (requireUser + controllo is_superadmin).
 [functions.crea-account-admin]
 verify_jwt = false
 
