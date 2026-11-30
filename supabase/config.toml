@@ -440,6 +440,10 @@ verify_jwt = false
 [functions.invita-utente]
 verify_jwt = false
 
+# Creazione account amministratore per un nuovo condominio (solo super amministratore)
+[functions.crea-account-admin]
+verify_jwt = true
+
 # Invio email applicative via SMTP Gmail: richiede un utente autenticato (Admin/SuperAdmin)
 [functions.invia-email]
 verify_jwt = true

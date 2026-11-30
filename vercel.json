@@ -3,7 +3,7 @@
   "version": 2,
   "framework": null,
   "installCommand": "npm install",
-  "buildCommand": "if [ -d apps/app ]; then cd apps/app && npx expo export -p web --output-dir ../../dist; else npx expo export -p web --output-dir dist; fi",
+  "buildCommand": "export EXPO_PUBLIC_APP_BUILD=$(echo \"${VERCEL_GIT_COMMIT_SHA:-locale}\" | cut -c1-7); if [ -d apps/app ]; then cd apps/app && npx expo export -p web --output-dir ../../dist; else npx expo export -p web --output-dir dist; fi",
   "outputDirectory": "dist",
   "rewrites": [
     {

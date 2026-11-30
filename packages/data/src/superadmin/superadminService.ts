@@ -297,7 +297,8 @@ export function createSuperAdminService(db: TypedSupabaseClient) {
      *   il flusso `invita-utente` (con fallback sicuro alla RPC `crea_invito`).
      */
     async creaCondominioEAssegnaAdmin(
-      superAdminId: string,
+      // Non più usato (il condominio non passa mai dal super amministratore): resta per compatibilità.
+      _superAdminId: string,
       input: NuovoCondominioAdminInput,
     ): Promise<RisultatoCreazioneCondominioAdmin> {
       const emailPulita = input.adminEmail.trim().toLowerCase();
@@ -312,13 +313,45 @@ export function createSuperAdminService(db: TypedSupabaseClient) {
 
       const piano = await ensurePianoUnicoRow();
 
+      // 1. Amministratore: account esistente (email verificata) oppure creato ora con l'invito.
+      //    Il condominio nasce già intestato a lui, mai al super amministratore.
       const esistente = await risolviUtenteVerificato(db, emailPulita);
+      let adminId: string;
+      let nuovoAccount = false;
+      if (esistente) {
+        adminId = esistente.id;
+        if ((!esistente.nome_cognome && nomeAdminPulito) || (!esistente.telefono && telAdminPulito)) {
+          assertOk(
+            await db
+              .from('utenti')
+              .update({
+                ...(esistente.nome_cognome ? {} : { nome_cognome: nomeAdminPulito }),
+                ...(esistente.telefono || !telAdminPulito ? {} : { telefono: telAdminPulito }),
+              })
+              .eq('id', esistente.id),
+          );
+        }
+      } else {
+        // Crea l'account (in attesa di conferma) e spedisce l'email di invito. Se non riesce,
+        // il condominio non viene creato: niente condomini senza il loro amministratore.
+        const risposta = await invokeFunction<{ ok: true; utente_id?: string }>(db, 'crea-account-admin', {
+          email: emailPulita,
+          nome_cognome: nomeAdminPulito,
+          telefono: telAdminPulito,
+        });
+        if (!risposta?.utente_id) {
+          throw new Error('Non è stato possibile creare l’account dell’amministratore. Riprova.');
+        }
+        adminId = risposta.utente_id;
+        nuovoAccount = true;
+      }
 
+      // 2. Condominio intestato all'amministratore.
       const condominioCreato = unwrap(
         await db
           .from('condomini')
           .insert({
-            admin_id: esistente ? esistente.id : superAdminId,
+            admin_id: adminId,
             nome: nomeCondPulito,
             tipo: 'CONDOMINIO',
             indirizzo: indirizzoPulito,
@@ -332,108 +365,60 @@ export function createSuperAdminService(db: TypedSupabaseClient) {
           .single(),
       );
 
-      if (esistente) {
-        if ((!esistente.nome_cognome && nomeAdminPulito) || (!esistente.telefono && telAdminPulito)) {
-          assertOk(
-            await db
-              .from('utenti')
-              .update({
-                ...(esistente.nome_cognome ? {} : { nome_cognome: nomeAdminPulito }),
-                ...(esistente.telefono || !telAdminPulito ? {} : { telefono: telAdminPulito }),
-              })
-              .eq('id', esistente.id),
-          );
-        }
-
-        const licenza = unwrap(
-          await db.from('licenze_saas').select('id, data_scadenza').eq('admin_id', esistente.id).maybeSingle(),
+      // 3. Licenza e ruolo ADMIN sul condominio.
+      const licenza = unwrap(
+        await db.from('licenze_saas').select('id, data_scadenza').eq('admin_id', adminId).maybeSingle(),
+      );
+      if (!licenza) {
+        assertOk(
+          await db.from('licenze_saas').insert({
+            admin_id: adminId,
+            piano_id: piano.id,
+            is_active: true,
+            data_scadenza: calcolaNuovaScadenzaLicenza(null, 12),
+          }),
         );
-        if (!licenza) {
-          assertOk(
-            await db.from('licenze_saas').insert({
-              admin_id: esistente.id,
-              piano_id: piano.id,
-              is_active: true,
-              data_scadenza: calcolaNuovaScadenzaLicenza(null, 12),
-            }),
-          );
-        } else if (!licenza.data_scadenza) {
-          assertOk(
-            await db
-              .from('licenze_saas')
-              .update({ is_active: true, data_scadenza: calcolaNuovaScadenzaLicenza(null, 12) })
-              .eq('id', licenza.id),
-          );
-        }
-
-        const ruoloAdmin = unwrap(
-          await db.from('ruoli_piattaforma').select('id').eq('codice', 'ADMIN').maybeSingle(),
+      } else if (!licenza.data_scadenza) {
+        assertOk(
+          await db
+            .from('licenze_saas')
+            .update({ is_active: true, data_scadenza: calcolaNuovaScadenzaLicenza(null, 12) })
+            .eq('id', licenza.id),
         );
-        if (ruoloAdmin) {
-          const giaRuolo = unwrap(
-            await db
-              .from('utente_entita_ruolo')
-              .select('id')
-              .eq('utente_id', esistente.id)
-              .eq('ruolo_id', ruoloAdmin.id)
-              .eq('condominio_id', condominioCreato.id)
-              .maybeSingle(),
-          );
-          if (!giaRuolo) {
-            assertOk(
-              await db.from('utente_entita_ruolo').insert({
-                utente_id: esistente.id,
-                ruolo_id: ruoloAdmin.id,
-                condominio_id: condominioCreato.id,
-              }),
-            );
-          }
-        }
-
-        return {
-          condominioId: condominioCreato.id,
-          condominioNome: condominioCreato.nome,
-          giaRegistrato: true,
-          invitoInviato: true,
-          messaggio: `Condominio "${condominioCreato.nome}" creato e collegato all’amministratore ${nomeAdminPulito}.`,
-        };
       }
 
-      // Amministratore non ancora nel DB: avvia il flusso invita-utente (con fallback RPC crea_invito).
-      // Il condominio è GIÀ stato creato con successo: se l'invito non parte, non è un fallimento
-      // totale. Isoliamo l'errore e lo segnaliamo con invitoInviato=false, così la UI può mostrare
-      // un avviso chiaro invece di un errore generico.
-      let invitoInviato = true;
-      try {
-        await invokeFunction<{ ok: true }>(db, 'invita-utente', {
-          email: emailPulita,
-          nome_cognome: nomeAdminPulito,
-          ruolo: 'ADMIN',
-          condominio_id: condominioCreato.id,
-        });
-      } catch {
-        try {
-          const { error: rpcErr } = await (db.rpc as any)('crea_invito', {
-            p_email: emailPulita,
-            p_ruolo: 'ADMIN',
-            p_condominio: condominioCreato.id,
-            p_unita: null,
-            p_flag_portiere: false,
-          });
-          if (rpcErr) invitoInviato = false;
-        } catch {
-          invitoInviato = false;
+      const ruoloAdmin = unwrap(
+        await db.from('ruoli_piattaforma').select('id').eq('codice', 'ADMIN').maybeSingle(),
+      );
+      if (ruoloAdmin) {
+        const giaRuolo = unwrap(
+          await db
+            .from('utente_entita_ruolo')
+            .select('id')
+            .eq('utente_id', adminId)
+            .eq('ruolo_id', ruoloAdmin.id)
+            .eq('condominio_id', condominioCreato.id)
+            .maybeSingle(),
+        );
+        if (!giaRuolo) {
+          assertOk(
+            await db.from('utente_entita_ruolo').insert({
+              utente_id: adminId,
+              ruolo_id: ruoloAdmin.id,
+              condominio_id: condominioCreato.id,
+            }),
+          );
         }
       }
 
       return {
         condominioId: condominioCreato.id,
         condominioNome: condominioCreato.nome,
-        giaRegistrato: false,
-        invitoInviato,
-        messaggio: invitoInviato
-          ? `Condominio "${condominioCreato.nome}" creato e invito inviato a ${emailPulita}.`
-          : `Condominio "${condominioCreato.nome}" creato correttamente, ma non è stato possibile inviare l’invito a ${emailPulita}. Puoi reinviarlo dalla scheda dell’amministratore.`,
+        giaRegistrato: !nuovoAccount,
+        invitoInviato: true,
+        messaggio: nuovoAccount
+          ? `Condominio "${condominioCreato.nome}" creato e assegnato a ${nomeAdminPulito}. Invito inviato a ${emailPulita}.`
+          : `Condominio "${condominioCreato.nome}" creato e collegato all’amministratore ${nomeAdminPulito}.`,
       };
     },
 
