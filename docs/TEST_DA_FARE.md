@@ -73,8 +73,8 @@ Legenda stati: la spunta vale solo se il test è passato sul database reale (non
   `/imposta-password` senza errori di redirect.
 
 - [ ] **Cosa fare (dopo commit & push su `main` / deploy Vercel):** da
-  `https://io-condo-nine.vercel.app/admin/struttura` o `/admin/inviti` aprire
-  **"Aggiungi nuovo condòmino"**, collegare Palazzo / Scala o Colonna / Unità
+  `https://io-condo-nine.vercel.app/admin/inviti` aprire
+  **"Invia nuovo invito"**, spuntare il ruolo "Condòmino", collegare Palazzo / Scala o Colonna / Unità
   e inviare un invito a un indirizzo di prova.
   **Risultato atteso:** l'unità viene collegata, parte `invita-utente`, arriva
   l'email di invito e il condòmino imposta la password su `/imposta-password`.
@@ -795,13 +795,14 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
   - Riaprire e premere "Revoca invito": l'invito viene rimosso da `inviti_pendenti`, la riga scompare dalla tabella e compare il Toast di conferma "Invito revocato con successo.".
 
 - [ ] **Cosa fare:** premere il pulsante primario "Invia nuovo invito" in testata (UC-07):
-  1. Si apre la modale accessibile con focus posizionato automaticamente sul campo email (`autoFocus`).
-  2. Testare la validazione email: inserire una stringa non valida (es. "test", "test@", "mario rossi@domain") e premere "Invia invito"; verificare la comparsa del messaggio di errore "Inserisci un indirizzo email valido (es. nome@dominio.it)." con stato `aria-invalid`.
-  3. Selezionare Ruolo "Condòmino": verificare che il campo "Unità immobiliare" sia indicato come obbligatorio e che compaia la casella di controllo facoltativa "Assegna anche mansione di Portiere". Se si tenta l'invio senza selezionare un'unità, compare l'errore "Seleziona l’unità immobiliare associata al condòmino.".
-  4. Selezionare Ruolo "Portiere": verificare che la selezione dell'unità diventi facoltativa (opzione predefinita "Nessuna unità (personale o uso comune)") e che la casella utente ibrido scompaia.
-  5. Verificare la casella "Assegna anche mansione di Portiere" per un condòmino (creazione profilo ibrido UC-07).
-  6. Verificare la nota informativa nella modale: chiarimento che l'invito ha una validità di 7 giorni e invia un link magico sicuro via email per impostare la password.
-  7. Inviare un invito valido: verificare che in caso di successo compaia il messaggio uniforme "Invito registrato." (come da requisiti di sicurezza per prevenire l'enumerazione degli account) e che la modale si chiuda aggiornando la lista.
+  1. Si apre la modale "Invia nuovo invito" con due checkbox di ruolo ("Condòmino" spuntato di default, "Portiere" non spuntato), poi Nome, Cognome, Email, Palazzo / Scala o Colonna / Unità.
+  2. Testare la validazione email: inserire una stringa non valida (es. "test", "test@", "mario rossi@domain") e premere "Invia invito"; verificare la comparsa dell'errore "Inserisci un indirizzo email valido per inviare l’invito.".
+  3. Deselezionare entrambi i ruoli e premere "Invia invito": compare l'errore "Seleziona almeno un ruolo: Condòmino e/o Portiere.".
+  4. Solo "Condòmino": Palazzo e Unità sono obbligatori; è possibile collegare un'unità esistente o crearne una nuova ("Crea nuova unità"). Il ruolo dell'invito in tabella è "Condòmino".
+  5. Solo "Portiere": Palazzo / Scala / Unità diventano facoltativi (opzione "Nessuno (personale o uso comune)"); inviando senza unità l'invito parte con ruolo "Portiere".
+  6. "Condòmino" e "Portiere" insieme: l'invito parte con ruolo "Condòmino e portiere" (profilo ibrido UC-07), con unità obbligatoria.
+  7. Inviare un invito valido: verificare che in caso di successo compaia il messaggio "Invito inviato con successo." e che la modale si chiuda aggiornando la lista.
+  8. Verificare che in testata e nello stato vuoto ci sia un solo pulsante "Invia nuovo invito" (nessun pulsante "Aggiungi nuovo condòmino").
 
 - [ ] **Cosa fare:** verificare la schermata sui 3 breakpoint obbligatori (Desktop 1440x900, Tablet 820x1180, Mobile 390x844).
   **Risultato atteso:** `document.documentElement.scrollWidth <= window.innerWidth` su tutti i breakpoint (zero scroll orizzontale); layout elastico da tabella a card compatte su smartphone; controlli touch conformi a 44 px minimi.

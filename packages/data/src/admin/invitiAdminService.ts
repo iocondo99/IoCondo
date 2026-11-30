@@ -128,6 +128,8 @@ export function createInvitiAdminService(db: TypedSupabaseClient) {
       try {
         await invokeFunction<{ ok: true }>(db, 'invita-utente', {
           email: invito.email.trim().toLowerCase(),
+          // Va nei metadati dell'invito: il trigger handle_new_user lo copia in utenti.nome_cognome.
+          nome_cognome: invito.nomeCognome.trim(),
           ruolo: invito.ruolo,
           condominio_id: invito.condominioId,
           unita_id: invito.unitaId ?? null,

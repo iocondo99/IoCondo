@@ -1,47 +1,35 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Platform,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import {
   calcolaStatisticheInviti,
   filtraInviti,
-  isEmailValida,
-  type OpzioneUnitaInvito,
   type RigaInvitoAdminView,
-  type RuoloInvitabileAdmin,
 } from '@iocondo/data';
 import {
-  Alert,
   Badge,
   Button,
   Card,
-  Checkbox,
   ConfirmDialog,
   FilterChips,
-  Icon,
-  Input,
   Modal,
   ModalActions,
   NonAutorizzato,
   PageHeader,
   ResponsiveDataView,
   SearchBar,
-  Select,
   StatCard,
-  borderWidths,
   colors,
-  radii,
   space,
   textStyle,
   useBreakpoint,
   useToast,
   type DataColumn,
   type FilterOption,
-  type SelectOption,
 } from '@iocondo/ui';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { NuovoCondominoModal } from '@/components/admin/NuovoCondominoModal';
@@ -52,11 +40,6 @@ const OPZIONI_STATO: readonly FilterOption[] = [
   { value: 'in_attesa', label: 'In attesa' },
   { value: 'accettati', label: 'Accettati' },
   { value: 'scaduti', label: 'Scaduti' },
-];
-
-const OPZIONI_RUOLO: readonly SelectOption[] = [
-  { value: 'CONDOMINO', label: 'Condòmino' },
-  { value: 'PORTIERE', label: 'Portiere' },
 ];
 
 export function AdminInvitiScreen() {
@@ -82,11 +65,10 @@ export function AdminInvitiScreen() {
 
 function AdminInvitiContenuto() {
   const { condominio } = useProfilo();
-  const { breakpoint, isMobile } = useBreakpoint();
+  const { breakpoint } = useBreakpoint();
   const toast = useToast();
 
   const [inviti, setInviti] = useState<RigaInvitoAdminView[]>([]);
-  const [unitaDisponibili, setUnitaDisponibili] = useState<OpzioneUnitaInvito[]>([]);
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState(false);
 
@@ -94,22 +76,8 @@ function AdminInvitiContenuto() {
   const [filtroStato, setFiltroStato] = useState<string>('tutti');
   const [filtroRicerca, setFiltroRicerca] = useState<string>('');
 
-  // Modale "Invia nuovo invito"
-  const [modaleAperta, setModaleAperta] = useState(false);
-  const [modaleNuovoCondominoAperta, setModaleNuovoCondominoAperta] = useState(false);
-  const [nomeInput, setNomeInput] = useState('');
-  const [cognomeInput, setCognomeInput] = useState('');
-  const [emailInput, setEmailInput] = useState('');
-  const [ruoloInput, setRuoloInput] = useState<RuoloInvitabileAdmin>('CONDOMINO');
-  const [unitaInput, setUnitaInput] = useState<string>('');
-  const [flagPortiere, setFlagPortiere] = useState(false);
-  const [salvataggioInCorso, setSalvataggioInCorso] = useState(false);
-  const [erroreNome, setErroreNome] = useState<string | undefined>(undefined);
-  const [erroreEmail, setErroreEmail] = useState<string | undefined>(undefined);
-  const [erroreUnita, setErroreUnita] = useState<string | undefined>(undefined);
-  const [erroreModale, setErroreModale] = useState<string | null>(null);
-
-  const emailInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  // Modale "Aggiungi nuovo condòmino" (UC-07): ruoli Condòmino e/o Portiere
+  const [modaleNuovoInvitoAperta, setModaleNuovoInvitoAperta] = useState(false);
 
   // Revoca invito (ConfirmDialog)
   const [invitoDaRevocare, setInvitoDaRevocare] = useState<RigaInvitoAdminView | null>(null);
@@ -128,12 +96,8 @@ function AdminInvitiContenuto() {
     setCaricamento(true);
     setErrore(false);
     try {
-      const [listaInviti, listaUnita] = await Promise.all([
-        services.invitiAdmin.list(condominio.id),
-        services.invitiAdmin.listUnita(condominio.id),
-      ]);
+      const listaInviti = await services.invitiAdmin.list(condominio.id);
       setInviti(listaInviti);
-      setUnitaDisponibili(listaUnita);
     } catch (err) {
       console.error('Errore durante il caricamento degli inviti:', err);
       setErrore(true);
@@ -152,100 +116,7 @@ function AdminInvitiContenuto() {
     return filtraInviti(inviti, { stato: filtroStato, ricerca: filtroRicerca });
   }, [inviti, filtroStato, filtroRicerca]);
 
-  const opzioniSelectUnita = useMemo<SelectOption[]>(() => {
-    const lista = unitaDisponibili.map((u) => ({
-      value: u.id,
-      label: u.label,
-    }));
-
-    if (ruoloInput === 'PORTIERE') {
-      return [
-        { value: '', label: 'Nessuna unità (personale o uso comune)' },
-        ...lista,
-      ];
-    }
-
-    return [
-      { value: '', label: 'Seleziona un’unità…' },
-      ...lista,
-    ];
-  }, [unitaDisponibili, ruoloInput]);
-
-  const apriModaleNuovoInvito = () => {
-    setNomeInput('');
-    setCognomeInput('');
-    setEmailInput('');
-    setRuoloInput('CONDOMINO');
-    setUnitaInput('');
-    setFlagPortiere(false);
-    setErroreNome(undefined);
-    setErroreEmail(undefined);
-    setErroreUnita(undefined);
-    setErroreModale(null);
-    setModaleAperta(true);
-  };
-
-  const chiudiModale = () => {
-    if (salvataggioInCorso) return;
-    setModaleAperta(false);
-  };
-
-  const validaEInviaInvito = async () => {
-    let valido = true;
-    setErroreNome(undefined);
-    setErroreEmail(undefined);
-    setErroreUnita(undefined);
-    setErroreModale(null);
-
-    const nomeTrimmed = nomeInput.trim();
-    const cognomeTrimmed = cognomeInput.trim();
-    if (!nomeTrimmed || !cognomeTrimmed) {
-      setErroreNome('Inserisci nome e cognome del destinatario.');
-      valido = false;
-    }
-
-    const emailTrimmed = emailInput.trim();
-    if (!emailTrimmed) {
-      setErroreEmail('Inserisci l’indirizzo email del destinatario.');
-      valido = false;
-    } else if (!isEmailValida(emailTrimmed)) {
-      setErroreEmail('Inserisci un indirizzo email valido (es. nome@dominio.it).');
-      valido = false;
-    }
-
-    if (ruoloInput === 'CONDOMINO' && !unitaInput) {
-      setErroreUnita('Seleziona l’unità immobiliare associata al condòmino.');
-      valido = false;
-    }
-
-    if (!valido) return;
-
-    setSalvataggioInCorso(true);
-    try {
-      const res = await services.invitiAdmin.invia({
-        email: emailTrimmed,
-        nomeCognome: `${nomeTrimmed} ${cognomeTrimmed}`,
-        ruolo: ruoloInput,
-        condominioId: condominio!.id,
-        unitaId: unitaInput ? unitaInput : null,
-        flagPortiere: ruoloInput === 'CONDOMINO' ? flagPortiere : false,
-      });
-
-      toast.show({
-        tone: 'success',
-        message: res.messaggio || 'Invito registrato.',
-      });
-
-      setModaleAperta(false);
-      await caricaDati();
-    } catch (err: unknown) {
-      const messaggio =
-        err instanceof Error ? err.message : 'Non è stato possibile registrare l’invito. Riprova.';
-      setErroreModale(messaggio);
-    } finally {
-      setSalvataggioInCorso(false);
-    }
-  };
+  const apriModaleNuovoInvito = () => setModaleNuovoInvitoAperta(true);
 
   const gestisciSollecita = async (invito: RigaInvitoAdminView) => {
     const azioneKey = `${invito.token}-sollecita`;
@@ -405,21 +276,11 @@ function AdminInvitiContenuto() {
           { label: 'Inviti' },
         ]}
         action={{
-          label: 'Invia nuovo invito',
+          label: 'Aggiungi nuovo condòmino',
           icon: 'mail-plus',
           onPress: apriModaleNuovoInvito,
         }}
       />
-
-      <View style={styles.barraAzioneRapida}>
-        <Button
-          variant="secondary"
-          icon="user-plus"
-          fullWidth={isMobile}
-          label={isMobile ? 'Aggiungi nuovo condòmino' : 'Aggiungi nuovo condòmino (Palazzo / Scala / Unità)'}
-          onPress={() => setModaleNuovoCondominoAperta(true)}
-        />
-      </View>
 
       {/* 3 StatCard Ufficiali */}
       <View style={styles.schede}>
@@ -483,7 +344,7 @@ function AdminInvitiContenuto() {
             title: haFiltriAttivi ? 'Nessun invito trovato' : 'Nessun invito inviato',
             description: haFiltriAttivi
               ? 'Nessun invito corrisponde alla ricerca o ai filtri selezionati. Cancella la ricerca o premi "Azzera filtri".'
-              : 'Non hai ancora inviato inviti per questo condominio. Premi "Invia nuovo invito" per abilitare un residente o un portiere.',
+              : 'Non hai ancora inviato inviti per questo condominio. Premi "Aggiungi nuovo condòmino" per abilitare un residente o un portiere.',
             action: haFiltriAttivi
               ? {
                   label: 'Azzera filtri',
@@ -493,7 +354,7 @@ function AdminInvitiContenuto() {
                   },
                 }
               : {
-                  label: 'Invia nuovo invito',
+                  label: 'Aggiungi nuovo condòmino',
                   onPress: apriModaleNuovoInvito,
                 },
           }}
@@ -528,135 +389,6 @@ function AdminInvitiContenuto() {
           }
         />
       </Card>
-
-      {/* Modale "Invia nuovo invito" (UC-07) */}
-      <Modal
-        visible={modaleAperta}
-        onClose={chiudiModale}
-        title="Invia nuovo invito"
-        description="Invita un condòmino o un addetto alla portineria ad accedere alla piattaforma."
-        dismissible={!salvataggioInCorso}
-        initialFocusRef={emailInputRef}
-        actions={
-          <ModalActions>
-            <Button
-              variant="secondary"
-              label="Annulla"
-              disabled={salvataggioInCorso}
-              onPress={chiudiModale}
-            />
-            <Button
-              variant="primary"
-              label="Invia invito"
-              loading={salvataggioInCorso}
-              loadingLabel="Invio in corso…"
-              onPress={validaEInviaInvito}
-            />
-          </ModalActions>
-        }
-      >
-        <View style={styles.modaleCorpo}>
-          {erroreModale ? <Alert tone="error" message={erroreModale} /> : null}
-
-          {/* Nome e cognome del destinatario (obbligatori) */}
-          <Input
-            label="Nome"
-            placeholder="es. Mario"
-            value={nomeInput}
-            onChangeText={(t) => {
-              setNomeInput(t);
-              if (erroreNome) setErroreNome(undefined);
-            }}
-            required
-          />
-
-          <Input
-            label="Cognome"
-            placeholder="es. Rossi"
-            value={cognomeInput}
-            onChangeText={(t) => {
-              setCognomeInput(t);
-              if (erroreNome) setErroreNome(undefined);
-            }}
-            error={erroreNome}
-            required
-          />
-
-          {/* Campo Email con validazione RFC */}
-          <Input
-            inputRef={emailInputRef}
-            label="Email del destinatario"
-            placeholder="es. nome@dominio.it"
-            value={emailInput}
-            onChangeText={(t) => {
-              setEmailInput(t);
-              if (erroreEmail) setErroreEmail(undefined);
-            }}
-            error={erroreEmail}
-            required
-            autoCapitalize="none"
-            keyboardType="email-address"
-            autoComplete="email"
-            disabled={salvataggioInCorso}
-          />
-
-          {/* Selezione Ruolo principale */}
-          <Select
-            label="Ruolo principale"
-            options={OPZIONI_RUOLO}
-            value={ruoloInput}
-            onChange={(val) => {
-              const nuovoRuolo = val as RuoloInvitabileAdmin;
-              setRuoloInput(nuovoRuolo);
-              if (nuovoRuolo === 'PORTIERE') {
-                setFlagPortiere(false);
-              }
-              setErroreUnita(undefined);
-            }}
-            required
-            disabled={salvataggioInCorso}
-          />
-
-          {/* Selezione Unità immobiliare */}
-          <Select
-            label="Unità immobiliare"
-            options={opzioniSelectUnita}
-            value={unitaInput}
-            onChange={(val) => {
-              setUnitaInput(val);
-              if (erroreUnita) setErroreUnita(undefined);
-            }}
-            error={erroreUnita}
-            required={ruoloInput === 'CONDOMINO'}
-            helperText={
-              ruoloInput === 'CONDOMINO'
-                ? 'Obbligatorio per associare il residente all’immobile e al piano di riparto.'
-                : 'Facoltativo: assegna un’unità solo se il portiere alloggia in un appartamento condominiale.'
-            }
-            disabled={salvataggioInCorso}
-          />
-
-          {/* Checkbox mansione aggiuntiva Portiere (UC-07 utente ibrido) */}
-          {ruoloInput === 'CONDOMINO' && (
-            <Checkbox
-              checked={flagPortiere}
-              onChange={setFlagPortiere}
-              label="Assegna anche mansione di Portiere"
-              helperText="Crea un utente ibrido con accesso a 'Le mie rate' e alla scheda 'Registro pacchi'."
-              disabled={salvataggioInCorso}
-            />
-          )}
-
-          {/* Sezione informativa */}
-          <View style={styles.sezioneInformativa}>
-            <Icon name="info" size="action" color={colors.semantic.info.foreground} />
-            <Text style={styles.testoInformativo}>
-              L’invito ha una validità di 7 giorni. Il destinatario riceverà un link magico sicuro via
-              email per la scelta della password e l’accesso al condominio.
-            </Text>
-          </View>
-        </View>
-      </Modal>
 
       {/* Modale "Azioni invito" — si apre cliccando una riga dell'elenco */}
       <Modal
@@ -750,9 +482,9 @@ function AdminInvitiContenuto() {
 
       {condominio ? (
         <NuovoCondominoModal
-          visible={modaleNuovoCondominoAperta}
+          visible={modaleNuovoInvitoAperta}
           condominioId={condominio.id}
-          onClose={() => setModaleNuovoCondominoAperta(false)}
+          onClose={() => setModaleNuovoInvitoAperta(false)}
           onSuccess={() => void caricaDati()}
         />
       ) : null}
@@ -764,10 +496,6 @@ const styles = StyleSheet.create({
   pagina: {
     alignSelf: 'stretch',
     gap: space[6],
-  },
-  barraAzioneRapida: {
-    flexDirection: 'row',
-    justifyContent: 'flex-start',
   },
   schede: {
     flexDirection: 'row',
@@ -807,25 +535,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space[2],
-  },
-  modaleCorpo: {
-    gap: space[4],
-    paddingBottom: space[4],
-  },
-  sezioneInformativa: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space[3],
-    backgroundColor: colors.semantic.info.background,
-    borderColor: colors.semantic.info.foreground,
-    borderWidth: borderWidths.thin,
-    borderRadius: radii.card,
-    padding: space[4],
-  },
-  testoInformativo: {
-    flex: 1,
-    color: colors.semantic.info.foreground,
-    lineHeight: 20,
-    fontSize: 14,
   },
 });

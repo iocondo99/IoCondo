@@ -56,7 +56,8 @@ export function NuovoCondominoModal({
   const [internoNuovo, setInternoNuovo] = useState('');
   const [pianoNuovo, setPianoNuovo] = useState('');
   const [tipologiaId, setTipologiaId] = useState('');
-  const [flagPortiere, setFlagPortiere] = useState(false);
+  const [ruoloCondomino, setRuoloCondomino] = useState(true);
+  const [ruoloPortiere, setRuoloPortiere] = useState(false);
 
   const [erroreForm, setErroreForm] = useState<string | null>(null);
   const [salvataggio, setSalvataggio] = useState(false);
@@ -67,7 +68,8 @@ export function NuovoCondominoModal({
     setNome('');
     setCognome('');
     setEmail('');
-    setFlagPortiere(false);
+    setRuoloCondomino(true);
+    setRuoloPortiere(false);
     setInternoNuovo('');
     setPianoNuovo('');
 
@@ -108,10 +110,16 @@ export function NuovoCondominoModal({
     [struttura, palazzoId],
   );
 
-  const opzioniPalazzi: SelectOption[] = useMemo(
-    () => (struttura?.palazzi ?? []).map((p) => ({ value: p.id, label: p.nome })),
-    [struttura],
-  );
+  // Solo Portiere: l'unità è facoltativa (personale o uso comune).
+  const soloPortiere = !ruoloCondomino && ruoloPortiere;
+  const nessunPalazzo = (struttura?.palazzi.length ?? 0) === 0;
+
+  const opzioniPalazzi: SelectOption[] = useMemo(() => {
+    const lista = (struttura?.palazzi ?? []).map((p) => ({ value: p.id, label: p.nome }));
+    return soloPortiere
+      ? [{ value: '', label: 'Nessuno (personale o uso comune)' }, ...lista]
+      : lista;
+  }, [struttura, soloPortiere]);
 
   const opzioniScale: SelectOption[] = useMemo(() => {
     const base: SelectOption[] = [{ value: NESSUNA_SCALA, label: 'Nessuna scala / colonna' }];
@@ -160,12 +168,23 @@ export function NuovoCondominoModal({
     }
   }, [opzioniUnita, unitaId, palazzoSelezionato, modoUnita]);
 
+  // Tornando da "solo Portiere" a Condòmino, il palazzo "Nessuno" non è più valido.
+  useEffect(() => {
+    if (!soloPortiere && !palazzoId && struttura?.palazzi[0]) {
+      setPalazzoId(struttura.palazzi[0].id);
+    }
+  }, [soloPortiere, palazzoId, struttura]);
+
   const handleCreaEInvita = async () => {
     setErroreForm(null);
+    if (!ruoloCondomino && !ruoloPortiere) {
+      setErroreForm('Seleziona almeno un ruolo: Condòmino e/o Portiere.');
+      return;
+    }
     const nomePulito = nome.trim();
     const cognomePulito = cognome.trim();
     if (!nomePulito || !cognomePulito) {
-      setErroreForm('Inserisci nome e cognome del nuovo condòmino.');
+      setErroreForm('Inserisci nome e cognome del destinatario.');
       return;
     }
     const emailPulita = email.trim().toLowerCase();
@@ -173,13 +192,16 @@ export function NuovoCondominoModal({
       setErroreForm('Inserisci un indirizzo email valido per inviare l’invito.');
       return;
     }
-    if (!palazzoId) {
+    const senzaUnita = soloPortiere && !palazzoId;
+    if (!senzaUnita && !palazzoId) {
       setErroreForm('Seleziona un edificio / palazzo.');
       return;
     }
 
-    let targetUnitaId = unitaId;
-    if (modoUnita === 'nuova') {
+    let targetUnitaId: string | null = senzaUnita ? null : unitaId;
+    if (senzaUnita) {
+      // Portiere senza unità associata: nessun controllo sulla struttura.
+    } else if (modoUnita === 'nuova') {
       if (!internoNuovo.trim()) {
         setErroreForm('Inserisci il numero/codice interno della nuova unità.');
         return;
@@ -195,7 +217,7 @@ export function NuovoCondominoModal({
 
     setSalvataggio(true);
     try {
-      if (modoUnita === 'nuova') {
+      if (!senzaUnita && modoUnita === 'nuova') {
         const pianoParsed = pianoNuovo.trim() !== '' ? Number.parseInt(pianoNuovo.trim(), 10) : null;
         if (pianoNuovo.trim() !== '' && Number.isNaN(pianoParsed)) {
           setErroreForm('Il piano deve essere un numero intero.');
@@ -216,15 +238,15 @@ export function NuovoCondominoModal({
       await services.invitiAdmin.invia({
         email: emailPulita,
         nomeCognome: `${nomePulito} ${cognomePulito}`,
-        ruolo: 'CONDOMINO',
+        ruolo: ruoloCondomino ? 'CONDOMINO' : 'PORTIERE',
         condominioId,
-        unitaId: targetUnitaId,
-        flagPortiere,
+        unitaId: targetUnitaId || null,
+        flagPortiere: ruoloCondomino && ruoloPortiere,
       });
 
       toast.show({
         tone: 'success',
-        message: 'Unità collegata e invito inviato al nuovo condòmino.',
+        message: 'Invito inviato con successo.',
       });
       onClose();
       onSuccess();
@@ -241,7 +263,7 @@ export function NuovoCondominoModal({
     <Modal
       visible={visible}
       title="Aggiungi nuovo condòmino"
-      description="Inserisci l'email del condòmino, collegalo a palazzo, scala o colonna e unità: partirà subito l'invito."
+      description="Invita un condòmino e/o un portiere: scegli il ruolo, collega palazzo, scala o colonna e unità, e l'invito parte subito."
       onClose={() => !salvataggio && onClose()}
       dismissible={!salvataggio}
       actions={
@@ -254,25 +276,43 @@ export function NuovoCondominoModal({
           />
           <Button
             variant="primary"
-            label="Crea e invia invito"
+            label="Invia invito"
             icon="mail-plus"
             onPress={() => void handleCreaEInvita()}
             loading={salvataggio}
-            disabled={caricamentoStruttura || opzioniPalazzi.length === 0}
+            disabled={caricamentoStruttura || (ruoloCondomino && nessunPalazzo)}
           />
         </ModalActions>
       }
     >
       {caricamentoStruttura ? (
         <LoadingState message="Caricamento palazzi e scale…" />
-      ) : opzioniPalazzi.length === 0 ? (
-        <Alert
-          tone="warning"
-          message="Nessun edificio presente nel condominio. Crea prima almeno un palazzo nella sezione Struttura."
-        />
       ) : (
         <View style={styles.form}>
           {erroreForm ? <Alert tone="error" message={erroreForm} /> : null}
+
+          <View style={styles.gruppoRuoli}>
+            <Text style={styles.etichettaRuoli}>Ruolo *</Text>
+            <Checkbox
+              checked={ruoloCondomino}
+              onChange={(v) => {
+                setRuoloCondomino(v);
+                if (erroreForm) setErroreForm(null);
+              }}
+              label="Condòmino"
+              disabled={salvataggio}
+            />
+            <Checkbox
+              checked={ruoloPortiere}
+              onChange={(v) => {
+                setRuoloPortiere(v);
+                if (erroreForm) setErroreForm(null);
+              }}
+              label="Portiere"
+              helperText="Se selezioni entrambi i ruoli l'utente avrà anche 'Le mie rate' e il 'Registro pacchi'."
+              disabled={salvataggio}
+            />
+          </View>
 
           <Input
             label="Nome *"
@@ -306,16 +346,27 @@ export function NuovoCondominoModal({
             autoCapitalize="none"
           />
 
-          <Select
-            label="Palazzo / Edificio *"
-            value={palazzoId}
-            onChange={(val) => {
-              setPalazzoId(val);
-              setScalaId(NESSUNA_SCALA);
-            }}
-            options={opzioniPalazzi}
-          />
+          {nessunPalazzo && ruoloCondomino ? (
+            <Alert
+              tone="warning"
+              message="Nessun edificio presente nel condominio. Crea prima almeno un palazzo nella sezione Struttura."
+            />
+          ) : null}
 
+          {!nessunPalazzo ? (
+            <Select
+              label={soloPortiere ? 'Palazzo / Edificio (facoltativo)' : 'Palazzo / Edificio *'}
+              value={palazzoId}
+              onChange={(val) => {
+                setPalazzoId(val);
+                setScalaId(NESSUNA_SCALA);
+              }}
+              options={opzioniPalazzi}
+            />
+          ) : null}
+
+          {palazzoId ? (
+          <>
           <Select
             label="Scala o Colonna (opzionale)"
             value={scalaId}
@@ -381,12 +432,8 @@ export function NuovoCondominoModal({
               ) : null}
             </View>
           )}
-
-          <Checkbox
-            checked={flagPortiere}
-            onChange={setFlagPortiere}
-            label="Assegna anche mansione Portiere (utente ibrido)"
-          />
+          </>
+          ) : null}
         </View>
       )}
     </Modal>
@@ -396,6 +443,13 @@ export function NuovoCondominoModal({
 const styles = StyleSheet.create({
   form: {
     gap: space[3],
+  },
+  gruppoRuoli: {
+    gap: space[2],
+  },
+  etichettaRuoli: {
+    color: colors.text.primary,
+    fontWeight: '600',
   },
   nuovaUnitaBox: {
     gap: space[3],
