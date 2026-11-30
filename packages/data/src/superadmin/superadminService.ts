@@ -1,4 +1,4 @@
-import { assertOk, invokeFunction, unwrap, type TypedSupabaseClient } from '@iocondo/supabase-client';
+import { assertOk, invokeFunction, unwrap, unwrapMaybe, type TypedSupabaseClient } from '@iocondo/supabase-client';
 import type { Json } from '@iocondo/shared-types';
 import {
   calcolaKpiPiattaforma,
@@ -366,7 +366,8 @@ export function createSuperAdminService(db: TypedSupabaseClient) {
       );
 
       // 3. Licenza e ruolo ADMIN sul condominio.
-      const licenza = unwrap(
+      // maybeSingle: null è un risultato valido (nessuna licenza), non un errore.
+      const licenza = unwrapMaybe(
         await db.from('licenze_saas').select('id, data_scadenza').eq('admin_id', adminId).maybeSingle(),
       );
       if (!licenza) {
@@ -387,11 +388,11 @@ export function createSuperAdminService(db: TypedSupabaseClient) {
         );
       }
 
-      const ruoloAdmin = unwrap(
+      const ruoloAdmin = unwrapMaybe(
         await db.from('ruoli_piattaforma').select('id').eq('codice', 'ADMIN').maybeSingle(),
       );
       if (ruoloAdmin) {
-        const giaRuolo = unwrap(
+        const giaRuolo = unwrapMaybe(
           await db
             .from('utente_entita_ruolo')
             .select('id')
