@@ -7,6 +7,7 @@ import {
   classifyPasswordError,
   normalizzaPreferenzeNotifiche,
   passwordFailureMessage,
+  isEmailValida,
   validaNomeCognome,
   validaTelefono,
   validateNewPassword,
@@ -111,6 +112,12 @@ function ImpostazioniContenuto() {
   const [errorePassword, setErrorePassword] = useState<string | undefined>();
   const [erroreConferma, setErroreConferma] = useState<string | undefined>();
   const [salvataggioPassword, setSalvataggioPassword] = useState(false);
+
+  // Stato Cambio email
+  const [nuovaEmail, setNuovaEmail] = useState('');
+  const [erroreEmail, setErroreEmail] = useState<string | undefined>();
+  const [salvataggioEmail, setSalvataggioEmail] = useState(false);
+  const [emailInviata, setEmailInviata] = useState<string | null>(null);
 
   // Stato Preferenze Notifiche
   const [notifiche, setNotifiche] = useState<PreferenzeNotifiche>(PREFERENZE_NOTIFICHE_DEFAULT);
@@ -275,6 +282,33 @@ function ImpostazioniContenuto() {
     }
   };
 
+  // Cambio email: parte la conferma su vecchio e nuovo indirizzo; l'account cambia solo dopo entrambe.
+  const handleCambiaEmail = async () => {
+    const pulita = nuovaEmail.trim().toLowerCase();
+    if (!isEmailValida(pulita)) {
+      setErroreEmail('Inserisci un indirizzo email valido.');
+      return;
+    }
+    if (pulita === (profilo?.email ?? '').toLowerCase()) {
+      setErroreEmail('Questo è già il tuo indirizzo email.');
+      return;
+    }
+    setErroreEmail(undefined);
+    setSalvataggioEmail(true);
+    try {
+      const origine = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+      await services.auth.requestEmailChange(pulita, `${origine}/conferma-email`);
+      setEmailInviata(pulita);
+      setNuovaEmail('');
+    } catch {
+      const msg = 'Non è stato possibile avviare il cambio email. Controlla l’indirizzo e riprova.';
+      setErroreEmail(msg);
+      toast.show({ tone: 'error', message: msg });
+    } finally {
+      setSalvataggioEmail(false);
+    }
+  };
+
   // Disconnessione
   const handleDisconnetti = async () => {
     const res = await signOut();
@@ -293,20 +327,30 @@ function ImpostazioniContenuto() {
   const parametri = useLocalSearchParams<{ sezione?: string }>();
   const percorso = usePathname();
   const sezione =
-    parametri.sezione === 'sicurezza' || parametri.sezione === 'password' || parametri.sezione === 'elimina'
+    parametri.sezione === 'sicurezza' ||
+    parametri.sezione === 'password' ||
+    parametri.sezione === 'email' ||
+    parametri.sezione === 'elimina'
       ? parametri.sezione
       : null;
-  const vaiA = (prossima: 'sicurezza' | 'password' | 'elimina' | null) =>
+  const vaiA = (prossima: 'sicurezza' | 'password' | 'email' | 'elimina' | null) =>
     router.push((prossima ? `${percorso}?sezione=${prossima}` : percorso) as Href);
 
   const breadcrumbs = [
     { label: 'Home', onPress: () => router.push('/') },
     sezione ? { label: 'Impostazioni', onPress: () => vaiA(null) } : { label: 'Impostazioni' },
     ...(sezione === 'sicurezza' ? [{ label: "Sicurezza dell'account" }] : []),
-    ...(sezione === 'password' || sezione === 'elimina'
+    ...(sezione === 'password' || sezione === 'email' || sezione === 'elimina'
       ? [
           { label: "Sicurezza dell'account", onPress: () => vaiA('sicurezza') },
-          { label: sezione === 'password' ? 'Aggiorna password' : 'Elimina account' },
+          {
+            label:
+              sezione === 'password'
+                ? 'Aggiorna password'
+                : sezione === 'email'
+                  ? 'Cambia email'
+                  : 'Elimina account',
+          },
         ]
       : []),
   ];
@@ -455,7 +499,7 @@ function ImpostazioniContenuto() {
                 <Input
                   label="Indirizzo email"
                   value={profilo?.email ?? ''}
-                  helperText="L'indirizzo email di accesso è gestito centralmente dall'amministrazione."
+                  helperText="Per cambiarlo vai in Sicurezza dell'account → Cambia email."
                   disabled
                 />
 
@@ -480,8 +524,8 @@ function ImpostazioniContenuto() {
             <View style={styles.sezioneDati}>
               <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
                 {statoEliminazione === 'OK'
-                  ? 'Aggiorna la password di accesso o elimina il tuo account.'
-                  : 'Aggiorna la password con cui accedi alla piattaforma.'}
+                  ? 'Aggiorna la password o l’email di accesso, oppure elimina il tuo account.'
+                  : 'Aggiorna la password o l’email con cui accedi alla piattaforma.'}
               </Text>
               <View style={styles.bloccoAzioneForm}>
                 <Button
@@ -574,6 +618,13 @@ function ImpostazioniContenuto() {
                   description="Cambia la password con cui accedi all’app."
                   onPress={() => vaiA('password')}
                 />
+                <ListRow
+                  icon="mail"
+                  tile="blue"
+                  title="Cambia email"
+                  description="Cambia l’indirizzo email con cui accedi all’app."
+                  onPress={() => vaiA('email')}
+                />
                 {statoEliminazione === 'OK' ? (
                   <ListRow
                     icon="trash-2"
@@ -641,6 +692,55 @@ function ImpostazioniContenuto() {
               </View>
             </View>
           </Card>
+          </View>
+        </>
+      ) : null}
+
+      {sezione === 'email' ? (
+        <>
+          <PageHeader title="Cambia email" subtitle="Scegli il nuovo indirizzo con cui accedere alla piattaforma." />
+          <View style={styles.sottoPagina}>
+            <Card title="Nuovo indirizzo email">
+              <View style={styles.sezioneDati}>
+                <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
+                  Email attuale: {profilo?.email ?? 'non disponibile'}. Ti mandiamo un’email di conferma sia
+                  all’indirizzo attuale sia a quello nuovo: il cambio vale dopo che hai aperto entrambi i link. Fino a
+                  quel momento accedi con l’indirizzo attuale.
+                </Text>
+                {emailInviata ? (
+                  <Text style={[textStyle('body', breakpoint), styles.testoPrimario]}>
+                    Richiesta inviata. Controlla le email di {emailInviata} e dell’indirizzo attuale e conferma
+                    entrambe.
+                  </Text>
+                ) : null}
+                <View style={styles.formCampi}>
+                  <Input
+                    label="Nuova email"
+                    placeholder="nome.cognome@esempio.it"
+                    value={nuovaEmail}
+                    onChangeText={(val) => {
+                      setNuovaEmail(val);
+                      if (erroreEmail) setErroreEmail(undefined);
+                    }}
+                    error={erroreEmail}
+                    keyboardType="email-address"
+                    autoComplete="email"
+                    autoCapitalize="none"
+                    disabled={salvataggioEmail}
+                  />
+                  <View style={styles.bloccoAzioneForm}>
+                    <Button
+                      variant="secondary"
+                      label="Cambia email"
+                      icon="mail"
+                      onPress={handleCambiaEmail}
+                      loading={salvataggioEmail}
+                      disabled={!nuovaEmail.trim()}
+                    />
+                  </View>
+                </View>
+              </View>
+            </Card>
           </View>
         </>
       ) : null}

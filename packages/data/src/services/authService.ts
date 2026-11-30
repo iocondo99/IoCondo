@@ -48,6 +48,21 @@ export function createAuthService(db: TypedSupabaseClient) {
       if (error) throw error;
     },
 
+    /**
+     * Chiede il cambio dell'email di accesso. Con la doppia conferma attiva partono due email (vecchio e nuovo
+     * indirizzo): l'indirizzo cambia solo dopo che il server riceve entrambe le conferme.
+     */
+    async requestEmailChange(newEmail: string, redirectTo: string) {
+      const { error } = await db.auth.updateUser({ email: newEmail }, { emailRedirectTo: redirectTo });
+      if (error) throw error;
+    },
+
+    /** Conferma uno dei link del cambio email. Il token_hash non si salva né si registra. */
+    async verifyEmailChange(tokenHash: string) {
+      const { error } = await db.auth.verifyOtp({ token_hash: tokenHash, type: 'email_change' });
+      if (error) throw error;
+    },
+
     async signOut() {
       const { error } = await db.auth.signOut();
       if (error) throw error;

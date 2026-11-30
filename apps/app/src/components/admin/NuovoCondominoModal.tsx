@@ -291,29 +291,6 @@ export function NuovoCondominoModal({
         <View style={styles.form}>
           {erroreForm ? <Alert tone="error" message={erroreForm} /> : null}
 
-          <View style={styles.gruppoRuoli}>
-            <Text style={styles.etichettaRuoli}>Ruolo *</Text>
-            <Checkbox
-              checked={ruoloCondomino}
-              onChange={(v) => {
-                setRuoloCondomino(v);
-                if (erroreForm) setErroreForm(null);
-              }}
-              label="Condòmino"
-              disabled={salvataggio}
-            />
-            <Checkbox
-              checked={ruoloPortiere}
-              onChange={(v) => {
-                setRuoloPortiere(v);
-                if (erroreForm) setErroreForm(null);
-              }}
-              label="Portiere"
-              helperText="Se selezioni entrambi i ruoli l'utente avrà anche 'Le mie rate' e il 'Registro pacchi'."
-              disabled={salvataggio}
-            />
-          </View>
-
           <Input
             label="Nome *"
             value={nome}
@@ -434,6 +411,29 @@ export function NuovoCondominoModal({
           )}
           </>
           ) : null}
+
+          <View style={styles.gruppoRuoli}>
+            <Text style={styles.etichettaRuoli}>Ruolo *</Text>
+            <Checkbox
+              checked={ruoloCondomino}
+              onChange={(v) => {
+                setRuoloCondomino(v);
+                if (erroreForm) setErroreForm(null);
+              }}
+              label="Condòmino"
+              disabled={salvataggio}
+            />
+            <Checkbox
+              checked={ruoloPortiere}
+              onChange={(v) => {
+                setRuoloPortiere(v);
+                if (erroreForm) setErroreForm(null);
+              }}
+              label="Portiere"
+              helperText="Se selezioni entrambi i ruoli l'utente avrà anche 'Le mie rate' e il 'Registro pacchi'."
+              disabled={salvataggio}
+            />
+          </View>
         </View>
       )}
     </Modal>
