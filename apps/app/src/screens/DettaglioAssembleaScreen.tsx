@@ -15,6 +15,7 @@ import {
   etichettaStatoAssemblea,
   etichettaTipoAssemblea,
   MESSAGGIO_VERBALE_NON_DISPONIBILE,
+  titoloDefaultAssemblea,
   type DettaglioAssembleaCondomino,
   type PuntoOdgDettaglio,
   type RisultatoOpzioneVoto,
@@ -202,20 +203,32 @@ function DettaglioAssembleaContenuto({
     return <AssembleaNonDisponibile onTorna={indietro} />;
   }
 
+  const titoloDefault = titoloDefaultAssemblea(assemblea.tipo);
+  const titoloVisibile = assemblea.titolo || titoloDefault;
+
   const breadcrumbs = [
     { label: 'Home', onPress: () => router.navigate('/home' as Href) },
     { label: 'Assemblee', onPress: () => router.navigate('/assemblee' as Href) },
-    { label: `Assemblea del ${formatDate(assemblea.data)}` },
+    {
+      label:
+        titoloVisibile !== titoloDefault
+          ? titoloVisibile
+          : `Assemblea del ${formatDate(assemblea.data)}`,
+    },
   ];
 
   const orario = formatOrario(assemblea.data);
   const dataCompleta = orario ? `${formatDate(assemblea.data)}, ore ${orario}` : formatDate(assemblea.data);
+  const sottotitoloHeader =
+    titoloVisibile !== titoloDefault
+      ? `${etichettaTipoAssemblea(assemblea.tipo)} · ${dataCompleta}`
+      : dataCompleta;
 
   return (
     <View style={styles.pagina}>
       <PageHeader
-        title={`${etichettaTipoAssemblea(assemblea.tipo)} — Assemblea`}
-        subtitle={dataCompleta}
+        title={titoloVisibile}
+        subtitle={sottotitoloHeader}
         breadcrumbs={breadcrumbs}
         onBack={indietro}
         action={{ label: 'Aggiorna', icon: 'refresh-cw', onPress: ricarica }}

@@ -11,6 +11,7 @@ import {
   opzioniFiltroStatoAssemblee,
   paginaAssemblee,
   riepilogoAssemblee,
+  titoloDefaultAssemblea,
   type AssembleaCondomino,
   type FiltriAssemblee,
   type FiltroStatoAssemblea,
@@ -391,6 +392,7 @@ function AssembleeContenuto() {
 
 function CellaDataAssemblea({ assemblea }: { assemblea: AssembleaCondomino }) {
   const { breakpoint, isMobile } = useBreakpoint();
+  const titoloVisibile = assemblea.titolo || titoloDefaultAssemblea(assemblea.tipo);
   return (
     <View style={styles.cellaData}>
       <Text
@@ -401,10 +403,10 @@ function CellaDataAssemblea({ assemblea }: { assemblea: AssembleaCondomino }) {
           isMobile ? styles.titoloMobile : styles.titoloTabella,
         ]}
       >
-        {formatDate(assemblea.data)}
+        {titoloVisibile}
       </Text>
       <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
-        {etichettaTipoAssemblea(assemblea.tipo)} • {etichettaModalitaAssemblea(assemblea.modalita)}
+        {formatDate(assemblea.data)} • {etichettaTipoAssemblea(assemblea.tipo)} • {etichettaModalitaAssemblea(assemblea.modalita)}
       </Text>
     </View>
   );

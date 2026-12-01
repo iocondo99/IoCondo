@@ -1,4 +1,8 @@
 import { assertOk, unwrap, type TypedSupabaseClient } from '@iocondo/supabase-client';
+import {
+  estraiTitoloELuogoAssemblea,
+  titoloDefaultAssemblea,
+} from '../assemblee/assembleeLogic';
 import { BUCKET_DOCUMENTI_CONDOMINIO } from '../documenti/documentiLogic';
 import {
   DURATA_LINK_FIRMATO_VERBALE_SECONDI,
@@ -20,6 +24,7 @@ export interface CreaAssembleaAdminInput {
   condominioId: string;
   tipo: TipoAssembleaAdmin;
   modalita: ModalitaAssembleaAdmin;
+  titolo?: string | null;
   data: string; // ISO della data principale (2ª convocazione o seduta)
   dataPrimaConvocazione?: string | null;
   dataSecondaConvocazione?: string | null;
@@ -27,6 +32,13 @@ export interface CreaAssembleaAdminInput {
   linkMeet?: string | null;
   tabellaMillesimaleId?: string | null;
   stato?: StatoAssembleaAdmin;
+}
+
+function isColonnaTitoloMancanteError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String(err.code) : '';
+  const message = 'message' in err && typeof err.message === 'string' ? err.message.toLowerCase() : '';
+  return code === '42703' || code === 'PGRST204' || message.includes('titolo');
 }
 
 export interface DettaglioAssembleaAdminResult {
@@ -48,6 +60,8 @@ export interface SalvaPresenzaInput {
 }
 
 export function createAssembleeAdminService(db: TypedSupabaseClient) {
+  let colonnaTitoloAssente = false;
+
   return {
     /**
      * Elenco assemblee del condominio attivo per l'amministratore:
@@ -59,20 +73,7 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
       const assemblee = unwrap(
         await db
           .from('assemblee_testata')
-          .select(`
-            id,
-            condominio_id,
-            data,
-            luogo,
-            link_meet,
-            stato,
-            tipo,
-            modalita,
-            tabella_millesimale_id,
-            verbale_url,
-            created_at,
-            updated_at
-          `)
+          .select('*')
           .eq('condominio_id', condominioId)
           .order('data', { ascending: false }),
       );
@@ -133,6 +134,11 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
           ? puntiAss.filter((p) => p.votazioneAperta).length
           : 0;
         const totPresenze = presenzePerAssemblea.get(a.id) || 0;
+        const titoloELuogo = estraiTitoloELuogoAssemblea({
+          titoloColonna: (a as { titolo?: string | null }).titolo,
+          luogo: a.luogo,
+          tipo: a.tipo,
+        });
 
         return {
           id: a.id,
@@ -141,8 +147,9 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
           tabellaMillesimaleNome: a.tabella_millesimale_id
             ? mappaTabelle.get(a.tabella_millesimale_id) || null
             : null,
+          titolo: titoloELuogo.titolo,
           data: a.data,
-          luogo: a.luogo,
+          luogo: titoloELuogo.luogo,
           linkMeet: a.link_meet,
           verbaleUrl: a.verbale_url,
           stato: a.stato as StatoAssembleaAdmin,
@@ -366,6 +373,12 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
         voti: votiPerPunto[p.id] || {},
       }));
 
+      const titoloELuogo = estraiTitoloELuogoAssemblea({
+        titoloColonna: (ass as { titolo?: string | null }).titolo,
+        luogo: ass.luogo,
+        tipo: ass.tipo,
+      });
+
       const assembleaView: AssembleaAdminView = {
         id: ass.id,
         condominioId: ass.condominio_id,
@@ -373,8 +386,9 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
         tabellaMillesimaleNome: ass.tabella_millesimale_id
           ? tabelle.find((t) => t.id === ass.tabella_millesimale_id)?.nome || null
           : null,
+        titolo: titoloELuogo.titolo,
         data: ass.data,
-        luogo: ass.luogo,
+        luogo: titoloELuogo.luogo,
         linkMeet: ass.link_meet,
         verbaleUrl: ass.verbale_url,
         stato: ass.stato as StatoAssembleaAdmin,
@@ -396,37 +410,67 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
         votiPerPunto,
         tabelleMillesimali: tabelle,
         verbaleUrlFirmato,
-        convocazioneDefault: estraiSecondaConvocazioneDaLuogo(ass.luogo) ? 'SECONDA' : 'PRIMA',
+        convocazioneDefault: estraiSecondaConvocazioneDaLuogo(titoloELuogo.luogo) ? 'SECONDA' : 'PRIMA',
       };
     },
 
     /**
-     * Crea una nuova assemblea.
+     * Crea una nuova assemblea (usando `titolo` su DB se presente, con fallback nel testo `luogo` se non ancora migrato).
      */
     async creaAssemblea(
       input: CreaAssembleaAdminInput,
     ): Promise<{ ok: boolean; id?: string; errore?: string }> {
       try {
-        const payload = {
+        const titoloPulito = input.titolo?.trim() || titoloDefaultAssemblea(input.tipo);
+        const luogoBase = input.luogo?.trim() || null;
+
+        const basePayload = {
           condominio_id: input.condominioId,
           tipo: input.tipo,
           modalita: input.modalita,
           data: input.data,
-          luogo: input.luogo || null,
+          luogo: luogoBase,
           link_meet: input.linkMeet || null,
           tabella_millesimale_id: input.tabellaMillesimaleId || null,
           stato: input.stato || 'CONVOCATA',
         };
 
-        const res = unwrap(
+        if (!colonnaTitoloAssente) {
+          const tentativoConColonna = await db
+            .from('assemblee_testata')
+            .insert({
+              ...basePayload,
+              titolo: titoloPulito,
+            } as typeof basePayload)
+            .select('id')
+            .single();
+
+          if (!tentativoConColonna.error && tentativoConColonna.data) {
+            return { ok: true, id: tentativoConColonna.data.id };
+          }
+
+          if (!isColonnaTitoloMancanteError(tentativoConColonna.error)) {
+            throw tentativoConColonna.error ?? new Error('Errore nella creazione dell’assemblea');
+          }
+          colonnaTitoloAssente = true;
+        }
+
+        const isPersonalizzato = titoloPulito !== titoloDefaultAssemblea(input.tipo);
+        const luogoFallback = isPersonalizzato
+          ? `Titolo: ${titoloPulito.replace(/\|/g, '-')} | ${luogoBase ?? ''}`
+          : luogoBase;
+
+        const resFallback = unwrap(
           await db
             .from('assemblee_testata')
-            .insert(payload)
+            .insert({
+              ...basePayload,
+              luogo: luogoFallback,
+            })
             .select('id')
             .single(),
         );
-
-        return { ok: true, id: res.id };
+        return { ok: true, id: resFallback.id };
       } catch (err: any) {
         return { ok: false, errore: err.message || 'Errore nella creazione dell’assemblea' };
       }

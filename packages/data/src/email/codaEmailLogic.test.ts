@@ -94,6 +94,20 @@ test('generaTemplateConvocazioneAssemblea: include convocazioni, luogo e ODG', (
   assert.match(res.htmlBody, /Approvazione rendiconto/);
   assert.match(res.textBody, /1\. Approvazione rendiconto - Esercizio 2025/);
   assert.match(res.textBody, /mario@rossi\.it/);
+
+  const custom = generaTemplateConvocazioneAssemblea(
+    {
+      condominioNome: 'Condominio Sole',
+      titolo: 'Rifacimento Facciata 2026',
+      tipo: 'STRAORDINARIA',
+      dataPrincipale: '2026-11-21T18:30:00Z',
+      luogo: 'Sala condominiale',
+      puntiOdg: [],
+    },
+    mittente,
+  );
+  assert.match(custom.oggetto, /Convocazione Rifacimento Facciata 2026 - Condominio Sole/);
+  assert.match(custom.htmlBody, /Rifacimento Facciata 2026/);
 });
 
 test('generaTemplateComunicazioneImportante: include ambito, titolo e corpo', () => {

@@ -45,6 +45,7 @@ import {
   esportaTestoVerbalePunto,
   estraiSecondaConvocazioneDaLuogo,
   generaTabellaNominalePunto,
+  titoloDefaultAssemblea,
   verificaCumuloDeleghe,
   type ConvocazioneAttiva,
   type DettaglioAssembleaAdminResult,
@@ -153,7 +154,11 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
       }
       setDettaglio(data);
       setPresenzeLocali(data.presenzeMap);
-      if (ultimoIdInizializzatoRef.current !== assembleaId) {
+      const haSeconda = Boolean(estraiSecondaConvocazioneDaLuogo(data.assemblea.luogo));
+      if (!haSeconda) {
+        ultimoIdInizializzatoRef.current = assembleaId;
+        setConvocazioneAttiva('PRIMA');
+      } else if (ultimoIdInizializzatoRef.current !== assembleaId) {
         ultimoIdInizializzatoRef.current = assembleaId;
         setConvocazioneAttiva(data.convocazioneDefault);
       }
@@ -185,11 +190,15 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
           year: 'numeric',
         })
       : '...';
+    const titoloAss = dettaglio?.assemblea.titolo;
+    const titoloDef = dettaglio ? titoloDefaultAssemblea(dettaglio.assemblea.tipo) : '';
+    const etichettaCorrente =
+      titoloAss && titoloAss !== titoloDef ? titoloAss : `Assemblea del ${dataFmt}`;
 
     return [
       { label: 'Home', href: '/admin/dashboard' },
       { label: 'Assemblee', href: '/admin/assemblee' },
-      { label: `Assemblea del ${dataFmt}` },
+      { label: etichettaCorrente },
     ];
   }, [dettaglio]);
 
@@ -339,6 +348,7 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         tipoEvento: 'CONVOCAZIONE_ASSEMBLEA',
         riferimentoId: dettaglio.assemblea.id,
         secondaConvocazione: estraiSecondaConvocazioneDaLuogo(dettaglio.assemblea.luogo),
+        preferisciLocale: dettaglio.assemblea.stato === 'BOZZA',
       });
       setDestinatariEmail(anteprima.destinatari ?? []);
     } catch {
@@ -434,8 +444,9 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
     });
 
     const righeNominali = generaTabellaNominalePunto(dettaglio.unitaList, presenzeLocali, votiMapPunto);
+    const titoloVerbale = dettaglio.assemblea.titolo || titoloDefaultAssemblea(dettaglio.assemblea.tipo);
     const testo = esportaTestoVerbalePunto(
-      `Assemblea del ${new Date(dettaglio.assemblea.data).toLocaleDateString('it-IT')}`,
+      `${titoloVerbale} del ${new Date(dettaglio.assemblea.data).toLocaleDateString('it-IT')}`,
       punto,
       esito,
       righeNominali,
@@ -526,10 +537,11 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
     if (!condominio?.id || !dettaglio) return;
     setInvioNotificaInCorso(true);
     try {
+      const titoloNotifica = dettaglio.assemblea.titolo || titoloDefaultAssemblea(dettaglio.assemblea.tipo);
       const res = await services.assembleeAdmin.notificaChiusuraAssemblea(
         condominio.id,
         assembleaId,
-        `Assemblea del ${new Date(dettaglio.assemblea.data).toLocaleDateString('it-IT')}`,
+        `${titoloNotifica} del ${new Date(dettaglio.assemblea.data).toLocaleDateString('it-IT')}`,
       );
       if (!res.ok) throw new Error(res.errore);
       toast.show({
@@ -568,6 +580,9 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
 
   const { assemblea, puntiOdg, unitaList, votiPerPunto } = dettaglio;
   const statoBadge = badgeStatoAssembleaAdmin(assemblea.stato);
+  const titoloDefault = titoloDefaultAssemblea(assemblea.tipo);
+  const titoloVisibile = assemblea.titolo || titoloDefault;
+  const haSecondaConvocazione = Boolean(estraiSecondaConvocazioneDaLuogo(assemblea.luogo));
   const dataAssemblea = new Date(assemblea.data);
   const dataFmt = isNaN(dataAssemblea.getTime())
     ? assemblea.data
@@ -579,6 +594,8 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         hour: '2-digit',
         minute: '2-digit',
       });
+  const sottotitoloHeader =
+    titoloVisibile !== titoloDefault ? `${titoloDefault} · ${dataFmt}` : dataFmt;
 
   return (
     <View style={styles.pagina}>
@@ -590,12 +607,10 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         <View style={[styles.rigaTestataSuperiore, isMobile && styles.rigaTestataSuperioreMobile]}>
           <View style={[styles.bloccoTitolo, isMobile && styles.bloccoTitoloMobile]}>
             <View style={styles.rigaTitoloBadge}>
-              <Text style={styles.titoloAssemblea}>
-                Assemblea {assemblea.tipo === 'STRAORDINARIA' ? 'Straordinaria' : 'Ordinaria'}
-              </Text>
+              <Text style={styles.titoloAssemblea}>{titoloVisibile}</Text>
               <Badge status={statoBadge.status} label={statoBadge.label} />
             </View>
-            <Text style={styles.sottotitoloData}>{dataFmt}</Text>
+            <Text style={styles.sottotitoloData}>{sottotitoloHeader}</Text>
           </View>
 
           {/* Azioni di stato rapido */}
@@ -615,7 +630,7 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
               <Button
                 fullWidth={isMobile}
                 variant="secondary"
-                label="Invia convocazione via email"
+                label="Reinvia email convocazione"
                 icon="mail"
                 onPress={() => void apriConfermaInvioEmail()}
                 loading={invioEmailInCorso}
@@ -674,44 +689,48 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
             </Text>
           </View>
 
-          {/* Selettore 1ª o 2ª Convocazione */}
-          <View style={styles.selettoreConvocazione}>
-            <Pressable
-              role="button"
-              onPress={() => setConvocazioneAttiva('PRIMA')}
-              style={[
-                styles.btnConv,
-                convocazioneAttiva === 'PRIMA' && styles.btnConvAttivo,
-              ]}
-            >
-              <Text
+          {/* Selettore 1ª o 2ª Convocazione (mostra 2ª solo se prevista) */}
+          {haSecondaConvocazione ? (
+            <View style={styles.selettoreConvocazione}>
+              <Pressable
+                role="button"
+                onPress={() => setConvocazioneAttiva('PRIMA')}
                 style={[
-                  styles.testoBtnConv,
-                  convocazioneAttiva === 'PRIMA' && styles.testoBtnConvAttivo,
+                  styles.btnConv,
+                  convocazioneAttiva === 'PRIMA' && styles.btnConvAttivo,
                 ]}
               >
-                1ª Convocazione
-              </Text>
-            </Pressable>
+                <Text
+                  style={[
+                    styles.testoBtnConv,
+                    convocazioneAttiva === 'PRIMA' && styles.testoBtnConvAttivo,
+                  ]}
+                >
+                  1ª Convocazione
+                </Text>
+              </Pressable>
 
-            <Pressable
-              role="button"
-              onPress={() => setConvocazioneAttiva('SECONDA')}
-              style={[
-                styles.btnConv,
-                convocazioneAttiva === 'SECONDA' && styles.btnConvAttivo,
-              ]}
-            >
-              <Text
+              <Pressable
+                role="button"
+                onPress={() => setConvocazioneAttiva('SECONDA')}
                 style={[
-                  styles.testoBtnConv,
-                  convocazioneAttiva === 'SECONDA' && styles.testoBtnConvAttivo,
+                  styles.btnConv,
+                  convocazioneAttiva === 'SECONDA' && styles.btnConvAttivo,
                 ]}
               >
-                2ª Convocazione
-              </Text>
-            </Pressable>
-          </View>
+                <Text
+                  style={[
+                    styles.testoBtnConv,
+                    convocazioneAttiva === 'SECONDA' && styles.testoBtnConvAttivo,
+                  ]}
+                >
+                  2ª Convocazione
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Badge status="neutral" label="1ª Convocazione" />
+          )}
         </View>
 
         {/* Box Esito Quorum Costitutivo */}
@@ -1404,7 +1423,7 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         </View>
       </Modal>
 
-      {/* ConfirmDialog Convoca / Invia convocazione via email */}
+      {/* ConfirmDialog Convoca / Reinvia convocazione via email */}
       <ConfirmDialog
         visible={dialogInvioEmailAperto}
         onCancel={() => setDialogInvioEmailAperto(false)}
@@ -1412,16 +1431,16 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         title={
           assemblea.stato === 'BOZZA'
             ? 'Convocare l’assemblea e inviare le email?'
-            : 'Inviare la convocazione via email?'
+            : 'Inviare eventuali email residue?'
         }
         description={
           assemblea.stato === 'BOZZA'
             ? puntiOdg.length === 0
               ? 'Attenzione: non hai ancora inserito punti all’Ordine del Giorno. Confermando, l’assemblea passerà a CONVOCATA e verranno inviate le email ai condòmini con indirizzo registrato.'
               : `L’assemblea passerà a CONVOCATA e la convocazione con ${puntiOdg.length} ${puntiOdg.length === 1 ? 'punto ODG' : 'punti ODG'} verrà inviata via email a tutti i condòmini con indirizzo registrato.`
-            : 'La convocazione verrà inviata via email a tutti i condòmini del condominio con un indirizzo registrato. Chi l’ha già ricevuta non la riceverà di nuovo.'
+            : 'La convocazione è già stata inviata. Confermando verranno accodate email solo per eventuali nuovi condòmini che non l’hanno ancora ricevuta.'
         }
-        confirmLabel={assemblea.stato === 'BOZZA' ? 'Convoca e invia email' : 'Invia email'}
+        confirmLabel={assemblea.stato === 'BOZZA' ? 'Convoca e invia email' : 'Reinvia email'}
         cancelLabel="Annulla"
         destructive={false}
       >

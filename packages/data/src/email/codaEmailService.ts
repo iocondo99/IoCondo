@@ -2,9 +2,10 @@ import { invokeFunction, unwrap, type TypedSupabaseClient } from '@iocondo/supab
 import type { ICodaEmail } from '@iocondo/shared-types';
 import {
   costruisciMittenteAmministratore,
+  isEmailValida,
   type MittenteAmministratore,
   type TipoEventoEmail,
-} from './codaEmailLogic';
+} from './codaEmailLogic.ts';
 
 export interface AccodaEmailInput {
   condominioId: string;
@@ -12,6 +13,8 @@ export interface AccodaEmailInput {
   riferimentoId: string;
   riferimentoIds?: string[];
   secondaConvocazione?: string | null;
+  /** Se true, ricava subito i destinatari tramite RLS senza chiamare prima la Edge Function (es. BOZZA). */
+  preferisciLocale?: boolean;
 }
 
 export interface AccodaEmailResult {
@@ -43,6 +46,83 @@ export interface AnteprimaMittenteAdmin {
   nomeCognome: string | null;
   email: string | null;
   mittente: MittenteAmministratore;
+}
+
+async function risolviDestinatariCondominioFallback(
+  db: TypedSupabaseClient,
+  condominioId: string,
+): Promise<DestinatarioEmailAnteprima[]> {
+  let callerUserId: string | null = null;
+  try {
+    const authRes = await db.auth.getUser();
+    callerUserId = authRes?.data?.user?.id ?? null;
+  } catch {
+    callerUserId = null;
+  }
+
+  const userIds = new Set<string>();
+  const oggi = new Date().toISOString().slice(0, 10);
+
+  const [condRoles, palazzi] = await Promise.all([
+    db.from('utente_entita_ruolo').select('utente_id').eq('condominio_id', condominioId),
+    db.from('palazzi').select('id').eq('condominio_id', condominioId),
+  ]);
+
+  for (const r of condRoles.data ?? []) {
+    if (r.utente_id) userIds.add(r.utente_id);
+  }
+
+  const palazziIds = (palazzi.data ?? []).map((p) => p.id);
+  if (palazziIds.length > 0) {
+    const { data: unita } = await db
+      .from('unita_immobiliari')
+      .select('id')
+      .in('palazzo_id', palazziIds);
+    const unitaIds = (unita ?? []).map((u) => u.id);
+    if (unitaIds.length > 0) {
+      const [unitRoles, anag] = await Promise.all([
+        db.from('utente_entita_ruolo').select('utente_id').in('unita_id', unitaIds),
+        db
+          .from('anagrafiche_unita')
+          .select('utente_id')
+          .in('unita_id', unitaIds)
+          .or(`data_fine.is.null,data_fine.gte.${oggi}`),
+      ]);
+      for (const r of unitRoles.data ?? []) {
+        if (r.utente_id) userIds.add(r.utente_id);
+      }
+      for (const a of anag.data ?? []) {
+        if (a.utente_id) userIds.add(a.utente_id);
+      }
+    }
+  }
+
+  if (callerUserId) userIds.delete(callerUserId);
+
+  const idsList = [...userIds];
+  if (idsList.length === 0) return [];
+
+  const { data: utenti } = await db
+    .from('utenti')
+    .select('id, email, nome_cognome')
+    .in('id', idsList);
+
+  const mappa = new Map<string, DestinatarioEmailAnteprima>();
+  for (const u of utenti ?? []) {
+    if (isEmailValida(u.email)) {
+      const emailNorm = u.email.trim().toLowerCase();
+      if (!mappa.has(emailNorm)) {
+        mappa.set(emailNorm, {
+          email: emailNorm,
+          nome: u.nome_cognome ?? null,
+        });
+      }
+    }
+  }
+
+  return [...mappa.values()].sort((a, b) =>
+    (a.nome ?? a.email).localeCompare(b.nome ?? b.email, 'it'),
+  );
 }
 
 /**
@@ -119,16 +199,42 @@ export function createCodaEmailService(db: TypedSupabaseClient) {
 
     /**
      * Destinatari che riceverebbero l'email per l'evento, senza accodare nulla (es. per la conferma).
+     * Se la Edge Function fallisce (es. assemblea ancora in BOZZA prima del deploy) o non restituisce
+     * destinatari per convocazione condominiale, ricava l'anteprima in sola lettura tramite RLS.
      */
     async anteprimaDestinatari(input: AccodaEmailInput): Promise<AnteprimaDestinatariResult> {
-      return await invokeFunction<AnteprimaDestinatariResult>(db, 'accoda-email', {
-        condominio_id: input.condominioId,
-        tipo_evento: input.tipoEvento,
-        riferimento_id: input.riferimentoId,
-        riferimento_ids: input.riferimentoIds,
-        seconda_convocazione: input.secondaConvocazione ?? null,
-        anteprima: true,
-      });
+      if (input.preferisciLocale) {
+        const destinatari = await risolviDestinatariCondominioFallback(db, input.condominioId);
+        return { destinatari, saltate_senza_email: 0 };
+      }
+
+      try {
+        const res = await invokeFunction<AnteprimaDestinatariResult>(db, 'accoda-email', {
+          condominio_id: input.condominioId,
+          tipo_evento: input.tipoEvento,
+          riferimento_id: input.riferimentoId,
+          riferimento_ids: input.riferimentoIds,
+          seconda_convocazione: input.secondaConvocazione ?? null,
+          anteprima: true,
+        });
+        if (res?.destinatari && (res.destinatari.length > 0 || input.tipoEvento !== 'CONVOCAZIONE_ASSEMBLEA')) {
+          return res;
+        }
+        const fallback = await risolviDestinatariCondominioFallback(db, input.condominioId);
+        return {
+          destinatari: fallback,
+          saltate_senza_email: res?.saltate_senza_email ?? 0,
+        };
+      } catch (err) {
+        if (input.tipoEvento !== 'CONVOCAZIONE_ASSEMBLEA') {
+          throw err;
+        }
+        const fallback = await risolviDestinatariCondominioFallback(db, input.condominioId);
+        return {
+          destinatari: fallback,
+          saltate_senza_email: 0,
+        };
+      }
     },
 
     /**

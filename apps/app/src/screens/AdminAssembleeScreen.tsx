@@ -37,6 +37,7 @@ import {
   filtraAssembleeAdmin,
   formattaLuogoConvocazioni,
   riepilogoAssembleeAdmin,
+  titoloDefaultAssemblea,
   validaNuovaAssemblea,
   type AssembleaAdminView,
   type FiltriAssembleeAdmin,
@@ -106,6 +107,7 @@ function AdminAssembleeContenuto() {
   // Modale Nuova Assemblea
   const [modaleNuovaAperta, setModaleNuovaAperta] = useState(false);
   const [tipoScelto, setTipoScelto] = useState<TipoAssembleaAdmin>('ORDINARIA');
+  const [titoloInput, setTitoloInput] = useState(() => titoloDefaultAssemblea('ORDINARIA'));
   const [dataPrimaConv, setDataPrimaConv] = useState('');
   const [mostraSecondaConv, setMostraSecondaConv] = useState(false);
   const [dataSecondaConv, setDataSecondaConv] = useState('');
@@ -171,6 +173,7 @@ function AdminAssembleeContenuto() {
   // Reset e apertura modale
   const apriModaleNuova = () => {
     setTipoScelto('ORDINARIA');
+    setTitoloInput(titoloDefaultAssemblea('ORDINARIA'));
 
     // Preimposta data/ora di default per la 1ª convocazione (domani ore 08:00)
     const d1 = new Date(Date.now() + 24 * 3600 * 1000);
@@ -216,6 +219,7 @@ function AdminAssembleeContenuto() {
     const secondaOpzionale = mostraSecondaConv ? dataSecondaConv : undefined;
     const validazione = validaNuovaAssemblea({
       tipo: tipoScelto,
+      titolo: titoloInput,
       dataPrimaConvocazione: dataPrimaConv,
       dataSecondaConvocazione: secondaOpzionale,
       modalita: 'PRESENZA',
@@ -244,6 +248,7 @@ function AdminAssembleeContenuto() {
       const res = await services.assembleeAdmin.creaAssemblea({
         condominioId: condominio.id,
         tipo: tipoScelto,
+        titolo: titoloInput.trim(),
         modalita: 'PRESENZA',
         data: dataIso,
         dataPrimaConvocazione: dataPrimaConv,
@@ -287,7 +292,7 @@ function AdminAssembleeContenuto() {
     () => [
       {
         key: 'data',
-        header: 'Data Convocazione',
+        header: 'Assemblea',
         cell: (a) => {
           const d = new Date(a.data);
           const dataFmt = isNaN(d.getTime())
@@ -299,16 +304,18 @@ function AdminAssembleeContenuto() {
                 hour: '2-digit',
                 minute: '2-digit',
               });
+          const titoloRiga = a.titolo || titoloDefaultAssemblea(a.tipo);
 
           return (
             <View style={styles.cellaData}>
-              <Text style={styles.testoData}>{dataFmt}</Text>
+              <Text style={styles.testoData}>{titoloRiga}</Text>
+              <Text style={styles.testoLuogoBreve}>{dataFmt}</Text>
             </View>
           );
         },
         mobile: 'title',
         weight: 3,
-        minWidth: 180,
+        minWidth: 200,
       },
       {
         key: 'tipo',
@@ -457,9 +464,7 @@ function AdminAssembleeContenuto() {
             columns={colonne}
             rows={assembleeFiltrate}
             getRowKey={(a) => a.id}
-            getRowLabel={(a) =>
-              `${a.tipo === 'STRAORDINARIA' ? 'Assemblea Straordinaria' : 'Assemblea Ordinaria'} del ${a.data}`
-            }
+            getRowLabel={(a) => `${a.titolo || titoloDefaultAssemblea(a.tipo)} del ${a.data}`}
             onRowPress={(a) => vaiADettaglio(a.id)}
             empty={{
               title: 'Nessuna assemblea trovata',
@@ -502,7 +507,41 @@ function AdminAssembleeContenuto() {
             label="Tipologia assemblea"
             options={OPZIONI_TIPO_RADIO}
             value={tipoScelto}
-            onChange={(val) => setTipoScelto(val as TipoAssembleaAdmin)}
+            onChange={(val) => {
+              const nuovoTipo = val as TipoAssembleaAdmin;
+              setTipoScelto(nuovoTipo);
+              setTitoloInput((prev) => {
+                const attuale = prev.trim();
+                if (
+                  !attuale ||
+                  attuale === titoloDefaultAssemblea('ORDINARIA') ||
+                  attuale === titoloDefaultAssemblea('STRAORDINARIA')
+                ) {
+                  return titoloDefaultAssemblea(nuovoTipo);
+                }
+                return prev;
+              });
+            }}
+          />
+
+          <Input
+            label="Titolo assemblea"
+            required
+            value={titoloInput}
+            onChangeText={(val) => {
+              setTitoloInput(val);
+              if (erroriForm.titolo) {
+                setErroriForm((prev) => {
+                  const next = { ...prev };
+                  delete next.titolo;
+                  return next;
+                });
+              }
+            }}
+            placeholder={titoloDefaultAssemblea(tipoScelto)}
+            helperText="Precompilato in base al tipo scelto: puoi cancellarlo per inserire un titolo personalizzato."
+            error={erroriForm.titolo}
+            disabled={salvataggioInCorso}
           />
 
           <View style={styles.rigaDoppia}>

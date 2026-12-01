@@ -6,6 +6,7 @@ import type {
 } from '@iocondo/shared-types';
 import {
   DURATA_LINK_VERBALE_SECONDI,
+  estraiTitoloELuogoAssemblea,
   formattaRisultatiVoto,
   isPuntoVotabile,
   scomponiPercorsoVerbale,
@@ -295,13 +296,19 @@ export function createAssembleeService(db: TypedSupabaseClient) {
         const punti = puntiPerAssemblea.get(t.id) ?? [];
         const votazioniAperte =
           t.stato === 'IN_CORSO' ? punti.filter((p) => p.votazioneAperta).length : 0;
+        const titoloELuogo = estraiTitoloELuogoAssemblea({
+          titoloColonna: (t as { titolo?: string | null }).titolo,
+          luogo: t.luogo,
+          tipo: t.tipo,
+        });
 
         return {
           id: t.id,
           condominioId: t.condominio_id,
           tabellaMillesimaleId: t.tabella_millesimale_id,
+          titolo: titoloELuogo.titolo,
           data: t.data,
-          luogo: t.luogo,
+          luogo: titoloELuogo.luogo,
           linkMeet: t.link_meet,
           verbaleUrl: t.verbale_url,
           stato: t.stato as AssembleaCondomino['stato'],
@@ -447,12 +454,19 @@ export function createAssembleeService(db: TypedSupabaseClient) {
         }
       }
 
+      const titoloELuogo = estraiTitoloELuogoAssemblea({
+        titoloColonna: (riga as { titolo?: string | null }).titolo,
+        luogo: riga.luogo,
+        tipo: riga.tipo,
+      });
+
       return {
         id: riga.id,
         condominioId: riga.condominio_id,
         tabellaMillesimaleId: riga.tabella_millesimale_id,
+        titolo: titoloELuogo.titolo,
         data: riga.data,
-        luogo: riga.luogo,
+        luogo: titoloELuogo.luogo,
         linkMeetValido: validaLinkVideoCall(riga.link_meet),
         verbaleUrl: riga.verbale_url,
         percorsoVerbaleStorage,

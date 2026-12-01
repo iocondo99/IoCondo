@@ -33,6 +33,7 @@ export interface DatiTemplateBollettino {
 export interface DatiTemplateAssemblea {
   condominioNome: string;
   destinatarioNome?: string | null;
+  titolo?: string | null;
   tipo: 'ORDINARIA' | 'STRAORDINARIA' | string;
   dataPrimaConvocazione?: string | null;
   dataSecondaConvocazione?: string | null;
@@ -287,10 +288,11 @@ export function generaTemplateConvocazioneAssemblea(
   mittente: MittenteAmministratore,
 ): EmailRenderizzata {
   const tipoLabel = dati.tipo === 'STRAORDINARIA' ? 'Straordinaria' : 'Ordinaria';
+  const titoloVisibile = dati.titolo?.trim() || `Assemblea ${tipoLabel}`;
   const saluto = dati.destinatarioNome?.trim()
     ? `Gentile ${dati.destinatarioNome.trim()},`
     : 'Gentile Condòmino,';
-  const oggetto = pulisciOggettoEmail(`Convocazione Assemblea ${tipoLabel} - ${dati.condominioNome}`);
+  const oggetto = pulisciOggettoEmail(`Convocazione ${titoloVisibile} - ${dati.condominioNome}`);
 
   const prima = dati.dataPrimaConvocazione
     ? formattaDataOraIt(dati.dataPrimaConvocazione)
@@ -312,7 +314,7 @@ export function generaTemplateConvocazioneAssemblea(
 
   const contenutoHtml = `
     <p style="margin:0 0 12px 0;">${escapeHtml(saluto)}</p>
-    <p style="margin:0 0 16px 0;">è convocata l'<strong>Assemblea ${escapeHtml(tipoLabel)}</strong> del condominio <strong>${escapeHtml(dati.condominioNome)}</strong>.</p>
+    <p style="margin:0 0 16px 0;">è convocata l'assemblea <strong>${escapeHtml(titoloVisibile)}</strong> del condominio <strong>${escapeHtml(dati.condominioNome)}</strong>.</p>
     <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background-color:#F8FAFC;border:1px solid #E5E7EB;border-radius:8px;margin-bottom:16px;">
       <tr><td style="color:#475569;width:42%;">1ª Convocazione</td><td style="font-weight:600;">${escapeHtml(prima)}</td></tr>
       ${seconda ? `<tr><td style="color:#475569;">2ª Convocazione</td><td style="font-weight:600;">${escapeHtml(seconda)}</td></tr>` : ''}
@@ -327,7 +329,7 @@ export function generaTemplateConvocazioneAssemblea(
   const textLines = [
     saluto,
     '',
-    `È convocata l'Assemblea ${tipoLabel} del condominio ${dati.condominioNome}.`,
+    `È convocata l'assemblea ${titoloVisibile} del condominio ${dati.condominioNome}.`,
     `- 1ª Convocazione: ${prima}`,
     seconda ? `- 2ª Convocazione: ${seconda}` : null,
     dati.luogo ? `- Luogo: ${dati.luogo}` : null,
@@ -345,7 +347,7 @@ export function generaTemplateConvocazioneAssemblea(
     oggetto,
     htmlBody: avvolgiLayoutHtml({
       condominioNome: dati.condominioNome,
-      titoloBanner: `Convocazione Assemblea ${tipoLabel}`,
+      titoloBanner: `Convocazione ${titoloVisibile}`,
       contenutoHtml,
       mittente,
     }),

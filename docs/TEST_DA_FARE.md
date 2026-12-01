@@ -1074,7 +1074,8 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
 - [ ] **Cosa fare:** cliccare su "Crea nuova assemblea" per aprire la modale accessibile:
   - Verificare i campi del modulo:
     * Tipologia assemblea (RadioGroup: Ordinaria vs Straordinaria con testi di supporto);
-    * Data e ora 1ª Convocazione obbligatoria e pulsante "+ Aggiungi 2ª convocazione" per aggiungere/rimuovere in modo opzionale la 2ª convocazione;
+    * Titolo assemblea precompilato (`Assemblea Ordinaria` / `Assemblea Straordinaria`), modificabile cancellando il testo predefinito;
+    * Data e ora 1ª Convocazione obbligatoria e pulsante "+ Aggiungi 2ª convocazione" per aggiungere/rimuovere in modo opzionale la 2ª convocazione (se non aggiunta, nel dettaglio non compare il selettore della 2ª convocazione);
     * Luogo fisico di svolgimento in presenza (rimossa la selezione ibrida/online e il campo Google Meet);
     * Selettore custom `Select` per la Tabella millesimale di riferimento;
   - Testare la validazione formale lasciando la 1ª convocazione vuota oppure aggiungendo e invertendo la 2ª convocazione rispetto alla 1ª: compaiono i messaggi di errore dedicati;

@@ -455,6 +455,39 @@ describe('assembleeAdminLogic', () => {
       assert.equal(new Date(estratta!).getTime(), new Date('2026-12-02T18:30').getTime());
     });
 
+    it('valida titolo personalizzato e fallback formato luogo', () => {
+      const errTitolo = validaNuovaAssemblea({
+        tipo: 'ORDINARIA',
+        titolo: 'AB',
+        dataPrimaConvocazione: '2026-12-01T18:00',
+        modalita: 'PRESENZA',
+        luogo: 'Sala Civica',
+      });
+      assert.equal(errTitolo.valido, false);
+      assert.ok(errTitolo.errori.titolo);
+
+      const okTitolo = validaNuovaAssemblea({
+        tipo: 'STRAORDINARIA',
+        titolo: 'Assemblea Straordinaria Tetto',
+        dataPrimaConvocazione: '2026-12-01T18:00',
+        modalita: 'PRESENZA',
+        luogo: 'Sala Civica',
+      });
+      assert.equal(okTitolo.valido, true);
+
+      const luogoConTitolo = formattaLuogoConvocazioni({
+        dataPrimaConvocazione: '2026-12-01T18:00',
+        luogo: 'Sala Civica',
+        titolo: 'Assemblea Straordinaria Tetto',
+        tipo: 'STRAORDINARIA',
+        includiTitoloInLuogo: true,
+      });
+      assert.equal(
+        luogoConTitolo,
+        'Titolo: Assemblea Straordinaria Tetto | 1ª conv.: 2026-12-01 ore 18:00. Luogo: Sala Civica',
+      );
+    });
+
     it('badgeStatoAssembleaAdmin restituisce etichette e status corretti', () => {
       assert.deepEqual(badgeStatoAssembleaAdmin('CONVOCATA'), { label: 'Convocata', status: 'info' });
       assert.deepEqual(badgeStatoAssembleaAdmin('IN_CORSO'), { label: 'In corso', status: 'warning' });

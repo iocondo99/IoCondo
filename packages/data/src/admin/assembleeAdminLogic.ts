@@ -10,6 +10,7 @@
  */
 
 import type { BadgeStatus } from '@iocondo/ui';
+import { titoloDefaultAssemblea } from '../assemblee/assembleeLogic.ts';
 
 export const DURATA_LINK_FIRMATO_VERBALE_SECONDI = 600;
 export const SOGLIA_CONDOMINI_ART67 = 20;
@@ -62,6 +63,7 @@ export interface AssembleaAdminView {
   condominioId: string;
   tabellaMillesimaleId: string | null;
   tabellaMillesimaleNome?: string | null;
+  titolo?: string;
   data: string; // ISO
   dataPrimaConvocazione?: string | null;
   dataSecondaConvocazione?: string | null;
@@ -663,6 +665,7 @@ export function filtraAssembleeAdmin(
 
     // Filtro ricerca
     if (query) {
+      const matchTitolo = a.titolo ? a.titolo.toLowerCase().includes(query) : false;
       const matchTipo = a.tipo.toLowerCase().includes(query);
       const matchLuogo = a.luogo ? a.luogo.toLowerCase().includes(query) : false;
       const matchStato = a.stato.toLowerCase().includes(query);
@@ -670,7 +673,7 @@ export function filtraAssembleeAdmin(
         ? a.puntiOdg.some((p) => p.titoloPunto.toLowerCase().includes(query))
         : false;
 
-      if (!matchTipo && !matchLuogo && !matchStato && !matchPunti) {
+      if (!matchTitolo && !matchTipo && !matchLuogo && !matchStato && !matchPunti) {
         return false;
       }
     }
@@ -685,6 +688,7 @@ export function filtraAssembleeAdmin(
  */
 export function validaNuovaAssemblea(input: {
   tipo?: string;
+  titolo?: string;
   dataPrimaConvocazione?: string;
   dataSecondaConvocazione?: string | null;
   modalita?: string;
@@ -696,6 +700,15 @@ export function validaNuovaAssemblea(input: {
 
   if (!input.tipo || (input.tipo !== 'ORDINARIA' && input.tipo !== 'STRAORDINARIA')) {
     errori.tipo = 'Seleziona il tipo di assemblea (Ordinaria o Straordinaria).';
+  }
+
+  if (input.titolo !== undefined) {
+    const titoloTrim = input.titolo.trim();
+    if (titoloTrim.length < 3) {
+      errori.titolo = 'Inserisci il titolo dell’assemblea (almeno 3 caratteri).';
+    } else if (titoloTrim.length > 160) {
+      errori.titolo = 'Il titolo dell’assemblea non può superare i 160 caratteri.';
+    }
   }
 
   const primaRaw = input.dataPrimaConvocazione?.trim() ?? '';
@@ -736,21 +749,35 @@ export function validaNuovaAssemblea(input: {
 
 /**
  * Formatta il campo `luogo` includendo 1ª convocazione ed eventuale 2ª convocazione opzionale.
+ * Se `includiTitoloInLuogo` è attivo (fallback senza colonna DB dedicata) e il titolo è personalizzato,
+ * antepone `Titolo: ... | `.
  */
 export function formattaLuogoConvocazioni(input: {
   dataPrimaConvocazione: string;
   dataSecondaConvocazione?: string | null;
   luogo: string;
+  titolo?: string | null;
+  tipo?: string | null;
+  includiTitoloInLuogo?: boolean;
 }): string {
   const d1 = input.dataPrimaConvocazione.trim().replace('T', ' ore ');
   const d2 = input.dataSecondaConvocazione?.trim()
     ? input.dataSecondaConvocazione.trim().replace('T', ' ore ')
     : '';
   const luogo = input.luogo.trim();
-  if (d2) {
-    return `1ª conv.: ${d1} - 2ª conv.: ${d2}. Luogo: ${luogo}`;
+  const base = d2
+    ? `1ª conv.: ${d1} - 2ª conv.: ${d2}. Luogo: ${luogo}`
+    : `1ª conv.: ${d1}. Luogo: ${luogo}`;
+
+  const titoloPulito = input.titolo?.trim();
+  if (
+    input.includiTitoloInLuogo &&
+    titoloPulito &&
+    titoloPulito !== titoloDefaultAssemblea(input.tipo)
+  ) {
+    return `Titolo: ${titoloPulito.replace(/\|/g, '-')} | ${base}`;
   }
-  return `1ª conv.: ${d1}. Luogo: ${luogo}`;
+  return base;
 }
 
 /**

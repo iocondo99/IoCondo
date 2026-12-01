@@ -48,6 +48,7 @@ export interface AssembleaCondomino {
   id: string;
   condominioId: string;
   tabellaMillesimaleId: string | null;
+  titolo?: string;
   data: string;
   luogo: string | null;
   linkMeet: string | null;
@@ -117,6 +118,7 @@ export interface DettaglioAssembleaCondomino {
   id: string;
   condominioId: string;
   tabellaMillesimaleId: string | null;
+  titolo?: string;
   data: string;
   luogo: string | null;
   linkMeetValido: string | null;
@@ -259,6 +261,27 @@ export function etichettaTipoAssemblea(tipo: string | null | undefined): string 
   }
 }
 
+export function titoloDefaultAssemblea(tipo: string | null | undefined): string {
+  return tipo === 'STRAORDINARIA' ? 'Assemblea Straordinaria' : 'Assemblea Ordinaria';
+}
+
+export function estraiTitoloELuogoAssemblea(input: {
+  titoloColonna?: string | null;
+  luogo?: string | null;
+  tipo?: string | null;
+}): { titolo: string; luogo: string | null } {
+  const rawLuogo = (input.luogo ?? '').trim();
+  const match = /^Titolo:\s*(.+?)\s*\|\s*(.*)$/.exec(rawLuogo);
+  const titoloDaLuogo = match?.[1]?.trim() || null;
+  const luogoPulito = match ? match[2]?.trim() || null : rawLuogo || null;
+  const titoloCol = input.titoloColonna?.trim() || null;
+
+  return {
+    titolo: titoloCol || titoloDaLuogo || titoloDefaultAssemblea(input.tipo),
+    luogo: luogoPulito,
+  };
+}
+
 export function etichettaModalitaAssemblea(modalita: string | null | undefined): string {
   switch (modalita) {
     case 'PRESENZA':
@@ -383,10 +406,11 @@ export function filtraEOrdinaAssemblee(
     risultato = risultato.filter((a) => a.stato === 'CONCLUSA' || a.stato === 'ANNULLATA');
   }
 
-  // 3. Ricerca per tipo, luogo, data, punti ODG
+  // 3. Ricerca per titolo, tipo, luogo, data, punti ODG
   const termine = filtri.ricerca.trim().toLowerCase();
   if (termine) {
     risultato = risultato.filter((a) => {
+      if (a.titolo && a.titolo.toLowerCase().includes(termine)) return true;
       if (a.luogo && a.luogo.toLowerCase().includes(termine)) return true;
       if (etichettaTipoAssemblea(a.tipo).toLowerCase().includes(termine)) return true;
       if (etichettaStatoAssemblea(a.stato).toLowerCase().includes(termine)) return true;

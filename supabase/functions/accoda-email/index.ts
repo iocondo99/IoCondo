@@ -265,7 +265,7 @@ async function preparaRigheAssemblea(params: {
 
   let queryAssemblea = db
     .from('assemblee_testata')
-    .select('id, condominio_id, stato, data, luogo, link_meet, tipo')
+    .select('id, condominio_id, stato, data, luogo, link_meet, tipo, titolo')
     .eq('id', assembleaId)
     .eq('condominio_id', condominioId)
     .neq('stato', 'ANNULLATA');
@@ -274,9 +274,30 @@ async function preparaRigheAssemblea(params: {
     queryAssemblea = queryAssemblea.neq('stato', 'BOZZA');
   }
 
-  const { data: assemblea } = await queryAssemblea.maybeSingle();
+  let { data: assemblea, error: assembleaErr } = await queryAssemblea.maybeSingle();
+  if (assembleaErr && assembleaErr.message?.toLowerCase().includes('titolo')) {
+    let fallbackQuery = db
+      .from('assemblee_testata')
+      .select('id, condominio_id, stato, data, luogo, link_meet, tipo')
+      .eq('id', assembleaId)
+      .eq('condominio_id', condominioId)
+      .neq('stato', 'ANNULLATA');
+    if (!params.anteprima) {
+      fallbackQuery = fallbackQuery.neq('stato', 'BOZZA');
+    }
+    const resFallback = await fallbackQuery.maybeSingle();
+    assemblea = resFallback.data ? { ...resFallback.data, titolo: null } : null;
+  }
 
   if (!assemblea) throw new HttpError(404, 'Assemblea non trovata');
+
+  const rawLuogo = (assemblea.luogo ?? '').trim();
+  const matchTitolo = /^Titolo:\s*(.+?)\s*\|\s*(.*)$/.exec(rawLuogo);
+  const titoloRisolto =
+    (assemblea as { titolo?: string | null }).titolo?.trim() ||
+    matchTitolo?.[1]?.trim() ||
+    null;
+  const luogoPulito = matchTitolo ? matchTitolo[2]?.trim() || null : rawLuogo || null;
 
   const { data: punti } = await db
     .from('assemblee_punti_odg')
@@ -296,10 +317,11 @@ async function preparaRigheAssemblea(params: {
       {
         condominioNome,
         destinatarioNome: dest.nome,
+        titolo: titoloRisolto,
         tipo: assemblea.tipo,
         dataPrincipale: assemblea.data,
         dataSecondaConvocazione: params.secondaConvocazione ?? null,
-        luogo: assemblea.luogo,
+        luogo: luogoPulito,
         linkMeet: assemblea.link_meet,
         puntiOdg,
       },
