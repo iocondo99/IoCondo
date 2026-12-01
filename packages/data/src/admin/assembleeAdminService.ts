@@ -2,6 +2,7 @@ import { assertOk, unwrap, type TypedSupabaseClient } from '@iocondo/supabase-cl
 import { BUCKET_DOCUMENTI_CONDOMINIO } from '../documenti/documentiLogic';
 import {
   DURATA_LINK_FIRMATO_VERBALE_SECONDI,
+  estraiSecondaConvocazioneDaLuogo,
   type AssembleaAdminView,
   type ConvocazioneAttiva,
   type ModalitaAssembleaAdmin,
@@ -395,7 +396,7 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
         votiPerPunto,
         tabelleMillesimali: tabelle,
         verbaleUrlFirmato,
-        convocazioneDefault: 'SECONDA',
+        convocazioneDefault: estraiSecondaConvocazioneDaLuogo(ass.luogo) ? 'SECONDA' : 'PRIMA',
       };
     },
 

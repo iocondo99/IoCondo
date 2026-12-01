@@ -5,7 +5,9 @@ import {
   calcolaQuorumCostitutivo,
   calcolaQuorumDeliberativo,
   esportaTestoVerbalePunto,
+  estraiSecondaConvocazioneDaLuogo,
   filtraAssembleeAdmin,
+  formattaLuogoConvocazioni,
   generaTabellaNominalePunto,
   riepilogoAssembleeAdmin,
   validaNuovaAssemblea,
@@ -392,7 +394,7 @@ describe('assembleeAdminLogic', () => {
       assert.equal(cerca[0]!.id, 'a_2');
     });
 
-    it('valida la creazione di una nuova assemblea', () => {
+    it('valida la creazione di una nuova assemblea con 1ª convocazione obbligatoria e 2ª opzionale', () => {
       const err = validaNuovaAssemblea({
         tipo: 'ORDINARIA',
         dataPrimaConvocazione: '',
@@ -401,16 +403,56 @@ describe('assembleeAdminLogic', () => {
       });
       assert.equal(err.valido, false);
       assert.ok(err.errori.dataPrimaConvocazione);
-      assert.ok(err.errori.dataSecondaConvocazione);
+      assert.equal(err.errori.dataSecondaConvocazione, undefined);
 
-      const ok = validaNuovaAssemblea({
+      const okSoloPrima = validaNuovaAssemblea({
+        tipo: 'ORDINARIA',
+        dataPrimaConvocazione: '2026-12-01T18:00',
+        modalita: 'PRESENZA',
+        luogo: 'Sala Civica',
+      });
+      assert.equal(okSoloPrima.valido, true);
+
+      const errSecondaPrecedente = validaNuovaAssemblea({
+        tipo: 'ORDINARIA',
+        dataPrimaConvocazione: '2026-12-02T18:00',
+        dataSecondaConvocazione: '2026-12-01T18:00',
+        modalita: 'PRESENZA',
+        luogo: 'Sala Civica',
+      });
+      assert.equal(errSecondaPrecedente.valido, false);
+      assert.ok(errSecondaPrecedente.errori.dataSecondaConvocazione);
+
+      const okConSeconda = validaNuovaAssemblea({
         tipo: 'ORDINARIA',
         dataPrimaConvocazione: '2026-12-01T18:00',
         dataSecondaConvocazione: '2026-12-02T18:00',
         modalita: 'PRESENZA',
         luogo: 'Sala Civica',
       });
-      assert.equal(ok.valido, true);
+      assert.equal(okConSeconda.valido, true);
+    });
+
+    it('formattaLuogoConvocazioni ed estraiSecondaConvocazioneDaLuogo gestiscono 1ª e 2ª convocazione', () => {
+      const soloPrima = formattaLuogoConvocazioni({
+        dataPrimaConvocazione: '2026-12-01T18:00',
+        luogo: 'Sala Civica',
+      });
+      assert.equal(soloPrima, '1ª conv.: 2026-12-01 ore 18:00. Luogo: Sala Civica');
+      assert.equal(estraiSecondaConvocazioneDaLuogo(soloPrima), null);
+
+      const conSeconda = formattaLuogoConvocazioni({
+        dataPrimaConvocazione: '2026-12-01T08:00',
+        dataSecondaConvocazione: '2026-12-02T18:30',
+        luogo: 'Sala Civica',
+      });
+      assert.equal(
+        conSeconda,
+        '1ª conv.: 2026-12-01 ore 08:00 - 2ª conv.: 2026-12-02 ore 18:30. Luogo: Sala Civica',
+      );
+      const estratta = estraiSecondaConvocazioneDaLuogo(conSeconda);
+      assert.ok(estratta);
+      assert.equal(new Date(estratta!).getTime(), new Date('2026-12-02T18:30').getTime());
     });
 
     it('badgeStatoAssembleaAdmin restituisce etichette e status corretti', () => {

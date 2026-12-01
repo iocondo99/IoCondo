@@ -2,7 +2,7 @@ import type { IPrenotazioneSpazio, IRisorsaPrenotabile } from '@iocondo/shared-t
 
 export interface InputRisorsaPrenotabile {
   nome: string;
-  tariffa_oraria: string | number;
+  tariffa_oraria?: string | number | null;
   max_ore?: string | number | null;
 }
 
@@ -107,7 +107,9 @@ export function validaRisorsaPrenotabile(input: InputRisorsaPrenotabile): EsitoV
   }
 
   const tariffaRaw =
-    typeof input.tariffa_oraria === 'string' && input.tariffa_oraria.trim() === ''
+    input.tariffa_oraria === undefined ||
+    input.tariffa_oraria === null ||
+    (typeof input.tariffa_oraria === 'string' && input.tariffa_oraria.trim() === '')
       ? 0
       : parseNumero(input.tariffa_oraria);
   if (!Number.isFinite(tariffaRaw) || tariffaRaw < 0) {

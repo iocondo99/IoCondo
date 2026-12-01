@@ -130,6 +130,22 @@ export type RisultatoValidazioneRaccolta =
   | { ok: true; dati: TurnoRaccoltaValidato }
   | { ok: false; errori: ErroriFormRaccolta };
 
+export interface InputTurniRaccoltaMultipli {
+  tipo_rifiuto: string;
+  giorni_settimana: readonly number[];
+  note?: string | null;
+}
+
+export interface TurniRaccoltaMultipliValidati {
+  tipo_rifiuto: string;
+  giorni_settimana: GiornoSettimana[];
+  note: string | null;
+}
+
+export type RisultatoValidazioneRaccoltaMultipla =
+  | { ok: true; dati: TurniRaccoltaMultipliValidati }
+  | { ok: false; errori: ErroriFormRaccolta };
+
 export interface ContestoGiorniRaccolta {
   oggi: GiornoSettimana;
   domani: GiornoSettimana;
@@ -303,11 +319,12 @@ export function filtraTurniRaccolta(
   return ordinaTurniRaccolta(filtrati);
 }
 
-/** Valida i dati del form di creazione o modifica di un turno di raccolta. */
-export function validaTurnoRaccolta(input: InputTurnoRaccolta): RisultatoValidazioneRaccolta {
-  const errori: ErroriFormRaccolta = {};
-
-  const tipoPulito = (input.tipo_rifiuto ?? '').trim();
+function validaCampiComuniTurno(
+  tipo_rifiuto: string,
+  note: string | null | undefined,
+  errori: ErroriFormRaccolta,
+): { tipoPulito: string; notePulite: string | null } {
+  const tipoPulito = (tipo_rifiuto ?? '').trim();
   if (!tipoPulito) {
     errori.tipo_rifiuto = 'Inserisci la tipologia di rifiuto.';
   } else if (tipoPulito.length < MIN_CARATTERI_TIPO_RIFIUTO) {
@@ -316,13 +333,21 @@ export function validaTurnoRaccolta(input: InputTurnoRaccolta): RisultatoValidaz
     errori.tipo_rifiuto = `Massimo ${MAX_CARATTERI_TIPO_RIFIUTO} caratteri consentiti.`;
   }
 
-  if (!isGiornoSettimanaValido(input.giorno_settimana)) {
-    errori.giorno_settimana = 'Seleziona un giorno della settimana (da Lunedì a Domenica).';
+  const noteTrim = (note ?? '').trim();
+  if (noteTrim.length > MAX_CARATTERI_NOTE_RACCOLTA) {
+    errori.note = `Le note possono contenere al massimo ${MAX_CARATTERI_NOTE_RACCOLTA} caratteri.`;
   }
 
-  const notePulite = (input.note ?? '').trim();
-  if (notePulite.length > MAX_CARATTERI_NOTE_RACCOLTA) {
-    errori.note = `Le note possono contenere al massimo ${MAX_CARATTERI_NOTE_RACCOLTA} caratteri.`;
+  return { tipoPulito, notePulite: noteTrim.length > 0 ? noteTrim : null };
+}
+
+/** Valida i dati del form di creazione o modifica di un turno di raccolta. */
+export function validaTurnoRaccolta(input: InputTurnoRaccolta): RisultatoValidazioneRaccolta {
+  const errori: ErroriFormRaccolta = {};
+  const { tipoPulito, notePulite } = validaCampiComuniTurno(input.tipo_rifiuto, input.note, errori);
+
+  if (!isGiornoSettimanaValido(input.giorno_settimana)) {
+    errori.giorno_settimana = 'Seleziona un giorno della settimana (da Lunedì a Domenica).';
   }
 
   if (Object.keys(errori).length > 0 || !isGiornoSettimanaValido(input.giorno_settimana)) {
@@ -334,7 +359,44 @@ export function validaTurnoRaccolta(input: InputTurnoRaccolta): RisultatoValidaz
     dati: {
       tipo_rifiuto: tipoPulito,
       giorno_settimana: input.giorno_settimana,
-      note: notePulite.length > 0 ? notePulite : null,
+      note: notePulite,
+    },
+  };
+}
+
+/** Normalizza, deduplica e ordina una lista di giorni della settimana (`1..7`). */
+export function normalizzaGiorniSettimana(giorni: readonly number[]): GiornoSettimana[] {
+  const unici = new Set<GiornoSettimana>();
+  for (const g of giorni) {
+    if (isGiornoSettimanaValido(g)) {
+      unici.add(g);
+    }
+  }
+  return [...unici].sort((a, b) => a - b);
+}
+
+/** Valida i dati del form di creazione multipla (uno stesso ritiro su uno o più giorni). */
+export function validaTurniRaccoltaMultipli(
+  input: InputTurniRaccoltaMultipli,
+): RisultatoValidazioneRaccoltaMultipla {
+  const errori: ErroriFormRaccolta = {};
+  const { tipoPulito, notePulite } = validaCampiComuniTurno(input.tipo_rifiuto, input.note, errori);
+
+  const giorniValidi = normalizzaGiorniSettimana(input.giorni_settimana ?? []);
+  if (giorniValidi.length === 0) {
+    errori.giorno_settimana = 'Seleziona almeno un giorno della settimana.';
+  }
+
+  if (Object.keys(errori).length > 0 || giorniValidi.length === 0) {
+    return { ok: false, errori };
+  }
+
+  return {
+    ok: true,
+    dati: {
+      tipo_rifiuto: tipoPulito,
+      giorni_settimana: giorniValidi,
+      note: notePulite,
     },
   };
 }

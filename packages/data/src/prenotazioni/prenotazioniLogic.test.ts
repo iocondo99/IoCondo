@@ -36,7 +36,33 @@ const RISORSA_GRATUITA: IRisorsaPrenotabile = {
   updated_at: '2026-01-01T00:00:00Z',
 };
 
-test('validaRisorsaPrenotabile: accetta risorsa gratuita e a pagamento con virgola', () => {
+test('validaRisorsaPrenotabile: accetta risorsa gratuita (anche senza tariffa) e a pagamento con virgola', () => {
+  const ok0 = validaRisorsaPrenotabile({ nome: 'Giardino comune' });
+  assert.equal(ok0.ok, true);
+  if (ok0.ok) {
+    assert.equal(ok0.dati.tariffa_oraria, 0);
+    assert.equal(ok0.dati.max_ore, null);
+  }
+
+  const okNull = validaRisorsaPrenotabile({
+    nome: 'Terrazza solarium',
+    tariffa_oraria: null,
+    max_ore: null,
+  });
+  assert.equal(okNull.ok, true);
+  if (okNull.ok) {
+    assert.equal(okNull.dati.tariffa_oraria, 0);
+  }
+
+  const okVuota = validaRisorsaPrenotabile({
+    nome: 'Sala lettura',
+    tariffa_oraria: '   ',
+  });
+  assert.equal(okVuota.ok, true);
+  if (okVuota.ok) {
+    assert.equal(okVuota.dati.tariffa_oraria, 0);
+  }
+
   const ok1 = validaRisorsaPrenotabile({ nome: '  Sala riunioni  ', tariffa_oraria: '0', max_ore: '' });
   assert.equal(ok1.ok, true);
   if (ok1.ok) {

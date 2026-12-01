@@ -680,12 +680,13 @@ export function filtraAssembleeAdmin(
 }
 
 /**
- * Valida i dati di una nuova assemblea o convocazione.
+ * Valida i dati di una nuova assemblea.
+ * La 1ª convocazione è obbligatoria; la 2ª convocazione è opzionale e, se presente, deve essere successiva alla 1ª.
  */
 export function validaNuovaAssemblea(input: {
   tipo?: string;
   dataPrimaConvocazione?: string;
-  dataSecondaConvocazione?: string;
+  dataSecondaConvocazione?: string | null;
   modalita?: string;
   luogo?: string;
   linkMeet?: string;
@@ -697,17 +698,21 @@ export function validaNuovaAssemblea(input: {
     errori.tipo = 'Seleziona il tipo di assemblea (Ordinaria o Straordinaria).';
   }
 
-  if (!input.dataPrimaConvocazione || input.dataPrimaConvocazione.trim().length === 0) {
+  const primaRaw = input.dataPrimaConvocazione?.trim() ?? '';
+  if (primaRaw.length === 0) {
     errori.dataPrimaConvocazione = 'Inserisci la data e l’ora della 1ª convocazione.';
   }
 
-  if (!input.dataSecondaConvocazione || input.dataSecondaConvocazione.trim().length === 0) {
-    errori.dataSecondaConvocazione = 'Inserisci la data e l’ora della 2ª convocazione.';
-  } else if (input.dataPrimaConvocazione && input.dataPrimaConvocazione.trim().length > 0) {
-    const t1 = new Date(input.dataPrimaConvocazione).getTime();
-    const t2 = new Date(input.dataSecondaConvocazione).getTime();
-    if (!Number.isNaN(t1) && !Number.isNaN(t2) && t2 <= t1) {
-      errori.dataSecondaConvocazione = 'La 2ª convocazione deve essere successiva alla 1ª convocazione.';
+  const secondaRaw = input.dataSecondaConvocazione?.trim() ?? '';
+  if (secondaRaw.length > 0) {
+    const t2 = new Date(secondaRaw).getTime();
+    if (Number.isNaN(t2)) {
+      errori.dataSecondaConvocazione = 'Inserisci una data e un’ora valide per la 2ª convocazione.';
+    } else if (primaRaw.length > 0) {
+      const t1 = new Date(primaRaw).getTime();
+      if (!Number.isNaN(t1) && t2 <= t1) {
+        errori.dataSecondaConvocazione = 'La 2ª convocazione deve essere successiva alla 1ª convocazione.';
+      }
     }
   }
 
@@ -727,6 +732,37 @@ export function validaNuovaAssemblea(input: {
     valido: Object.keys(errori).length === 0,
     errori,
   };
+}
+
+/**
+ * Formatta il campo `luogo` includendo 1ª convocazione ed eventuale 2ª convocazione opzionale.
+ */
+export function formattaLuogoConvocazioni(input: {
+  dataPrimaConvocazione: string;
+  dataSecondaConvocazione?: string | null;
+  luogo: string;
+}): string {
+  const d1 = input.dataPrimaConvocazione.trim().replace('T', ' ore ');
+  const d2 = input.dataSecondaConvocazione?.trim()
+    ? input.dataSecondaConvocazione.trim().replace('T', ' ore ')
+    : '';
+  const luogo = input.luogo.trim();
+  if (d2) {
+    return `1ª conv.: ${d1} - 2ª conv.: ${d2}. Luogo: ${luogo}`;
+  }
+  return `1ª conv.: ${d1}. Luogo: ${luogo}`;
+}
+
+/**
+ * Estrae l'eventuale data ISO della 2ª convocazione dal testo salvato in `luogo`.
+ */
+export function estraiSecondaConvocazioneDaLuogo(luogo: string | null | undefined): string | null {
+  if (!luogo) return null;
+  const match = /2ª\s*conv\.:\s*(\d{4}-\d{2}-\d{2})\s+ore\s+(\d{2}:\d{2})/.exec(luogo);
+  if (!match || !match[1] || !match[2]) return null;
+  const parsed = new Date(`${match[1]}T${match[2]}`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
 }
 
 /**

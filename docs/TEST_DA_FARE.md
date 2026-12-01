@@ -1060,7 +1060,7 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
 ### M2 — Elenco Assemblee Amministratore (/admin/assemblee)
 
 - [ ] **Cosa fare:** accedere all'app come amministratore e navigare su `/admin/assemblee`:
-  - Verificare il `PageHeader` con titolo "Assemblee del Condominio" e pulsante primario "Convoca nuova assemblea" (icona `calendar-plus`);
+  - Verificare il `PageHeader` con titolo "Assemblee del Condominio" e pulsante primario "Crea nuova assemblea" (icona `calendar-plus`);
   - Verificare le 3 StatCard ufficiali (Sez. 8 Design System):
     * "Prossima assemblea" (tessera blu): data convocazione e tipo (Ordinaria/Straordinaria, solo in presenza);
     * "Assemblee dell'anno" (tessera navy): totale assemblee svolte, concluse e in bozza;
@@ -1069,17 +1069,16 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
   - Verificare la visualizzazione `ResponsiveDataView` (tabella su desktop/tablet e lista card su mobile): colonne `Data Convocazione` (solo data formattata, senza posizione secondaria), `Tipo`, `Stato` (Badge colorato) e `Punti ODG` (rimosse le colonne Modalità e Verbale PDF dalla vista tabellare);
   - Cliccare su una riga della tabella: la schermata naviga fluidamente a `/admin/assemblee/[id]`.
 
-### M3 — Modale "Nuova Assemblea"
+### M3 — Modale "Crea nuova assemblea" e flusso di convocazione
 
-- [ ] **Cosa fare:** cliccare su "Convoca nuova assemblea" per aprire la modale accessibile:
+- [ ] **Cosa fare:** cliccare su "Crea nuova assemblea" per aprire la modale accessibile:
   - Verificare i campi del modulo:
     * Tipologia assemblea (RadioGroup: Ordinaria vs Straordinaria con testi di supporto);
-    * Data e ora 1ª Convocazione e 2ª Convocazione (con orario separato);
+    * Data e ora 1ª Convocazione obbligatoria e pulsante "+ Aggiungi 2ª convocazione" per aggiungere/rimuovere in modo opzionale la 2ª convocazione;
     * Luogo fisico di svolgimento in presenza (rimossa la selezione ibrida/online e il campo Google Meet);
     * Selettore custom `Select` per la Tabella millesimale di riferimento;
-    * Checkbox "Salva come bozza";
-  - Testare la validazione formale lasciando campi vuoti o invertendo le date di 1ª e 2ª convocazione: compaiono i messaggi di errore dedicati;
-  - Compilare i dati e confermare la convocazione: l'assemblea compare subito in cima all'elenco e viene mostrato il Toast di successo.
+  - Testare la validazione formale lasciando la 1ª convocazione vuota oppure aggiungendo e invertendo la 2ª convocazione rispetto alla 1ª: compaiono i messaggi di errore dedicati;
+  - Compilare i dati e cliccare "Crea assemblea": l'assemblea viene creata in bozza (`BOZZA`) senza inviare ancora email, si apre il dettaglio `/admin/assemblee/[id]`, aggiungere uno o più punti con "Aggiungi punto all'ODG" e infine cliccare "Convoca" in alto a destra accanto al titolo per pubblicarla e inviare le email complete di ODG.
 
 ### M4 — Dettaglio e Conduzione Seduta (/admin/assemblee/[id])
 
@@ -1269,8 +1268,8 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
 
 ### O3 — Gestione CRUD lato Amministratore (`/admin/raccolta-differenziata`)
 
-- [ ] **Cosa fare:** passare alla vista `Amministratore`, aprire `Raccolta differenziata` dal menu, cliccare su `"Nuovo turno"`, provare a inviare il form vuoto e poi compilare `Tipo di rifiuto`, `Giorno della settimana` e `Note`, quindi salvare.
-  **Risultato atteso:** con i campi obbligatori mancanti vengono mostrati gli errori in italiano senza inviare richieste; al salvataggio valido compare il `Toast` di conferma e il turno appare nella tabella/lista ordinato per giorno.
+- [ ] **Cosa fare:** passare alla vista `Amministratore`, aprire `Raccolta differenziata` dal menu, cliccare su `"Aggiungi ritiro"`, provare a inviare il form vuoto e poi compilare `Tipo di rifiuto`, selezionare uno o più `Giorni della settimana` (es. `Lun` e `Gio`) e aggiungere `Note`, quindi salvare.
+  **Risultato atteso:** con i campi obbligatori mancanti vengono mostrati gli errori in italiano senza inviare richieste (incluso `"Seleziona almeno un giorno della settimana."`); al salvataggio valido compare il `Toast` di conferma e tutti i turni dei giorni selezionati appaiono nel calendario ordinati per giorno.
 
 - [ ] **Cosa fare:** cliccare `"Modifica"` su un turno esistente, cambiare giorno o note e salvare; poi cliccare `"Elimina"` su un turno di prova e confermare nel `ConfirmDialog`.
   **Risultato atteso:** la modifica aggiorna immediatamente la riga e mostra il `Toast`; l'eliminazione richiede conferma esplicita, rimuove la riga dal DB e dalla lista e resta persistente al ricaricamento della pagina.

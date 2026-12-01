@@ -106,7 +106,7 @@ function AdminPrenotazioniContenuto() {
   const [modaleSpazioAperta, setModaleSpazioAperta] = useState(false);
   const [spazioInModifica, setSpazioInModifica] = useState<IRisorsaPrenotabile | null>(null);
   const [nomeInput, setNomeInput] = useState('');
-  const [tariffaInput, setTariffaInput] = useState('0');
+  const [tariffaInput, setTariffaInput] = useState('');
   const [maxOreInput, setMaxOreInput] = useState('');
   const [erroriForm, setErroriForm] = useState<ErroriFormRisorsa>({});
   const [erroreSalvataggio, setErroreSalvataggio] = useState<string | null>(null);
@@ -179,7 +179,7 @@ function AdminPrenotazioniContenuto() {
   const apriNuovoSpazio = useCallback(() => {
     setSpazioInModifica(null);
     setNomeInput('');
-    setTariffaInput('0');
+    setTariffaInput('');
     setMaxOreInput('');
     setErroriForm({});
     setErroreSalvataggio(null);
@@ -189,7 +189,7 @@ function AdminPrenotazioniContenuto() {
   const apriModificaSpazio = useCallback((risorsa: IRisorsaPrenotabile) => {
     setSpazioInModifica(risorsa);
     setNomeInput(risorsa.nome);
-    setTariffaInput(String(risorsa.tariffa_oraria));
+    setTariffaInput(risorsa.tariffa_oraria > 0 ? String(risorsa.tariffa_oraria) : '');
     setMaxOreInput(risorsa.max_ore !== null ? String(risorsa.max_ore) : '');
     setErroriForm({});
     setErroreSalvataggio(null);
@@ -583,7 +583,7 @@ function AdminPrenotazioniContenuto() {
         visible={modaleSpazioAperta}
         onClose={chiudiModaleSpazio}
         title={spazioInModifica ? 'Modifica spazio comune' : 'Nuovo spazio comune'}
-        description="Imposta nome, tariffa oraria (0 per gratuito) ed eventuale durata massima."
+        description="Imposta il nome dello spazio ed eventualmente la tariffa oraria e la durata massima."
         initialFocusRef={nomeInputRef}
         dismissible={!salvataggioInCorso}
         actions={
@@ -632,9 +632,8 @@ function AdminPrenotazioniContenuto() {
 
           <Input
             label="Tariffa oraria (€)"
-            required
-            placeholder="0 (gratuito) oppure es. 12,50"
-            helperText="Inserisci 0 per rendere lo spazio gratuito."
+            placeholder="Lascia vuoto se gratuito (es. 12,50)"
+            helperText="Facoltativo. Se lasciato vuoto o 0 lo spazio è gratuito."
             keyboardType="decimal-pad"
             value={tariffaInput}
             onChangeText={(t) => {

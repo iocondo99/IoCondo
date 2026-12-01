@@ -34,22 +34,27 @@ function creaMockDb(iniziali: IRaccoltaDifferenziata[] = []) {
           };
           return builder;
         },
-        insert(payload: Omit<IRaccoltaDifferenziata, 'id'>) {
-          const nuovo: IRaccoltaDifferenziata = {
+        insert(payload: Omit<IRaccoltaDifferenziata, 'id'> | Array<Omit<IRaccoltaDifferenziata, 'id'>>) {
+          const lista = Array.isArray(payload) ? payload : [payload];
+          const creati: IRaccoltaDifferenziata[] = lista.map((item) => ({
             id: `turno-${seq++}`,
-            condominio_id: payload.condominio_id,
-            tipo_rifiuto: payload.tipo_rifiuto,
-            giorno_settimana: payload.giorno_settimana,
-            note: payload.note ?? null,
-          };
-          righe.push(nuovo);
+            condominio_id: item.condominio_id,
+            tipo_rifiuto: item.tipo_rifiuto,
+            giorno_settimana: item.giorno_settimana,
+            note: item.note ?? null,
+          }));
+          righe.push(...creati);
           return {
             select() {
-              return {
+              const res = {
                 single() {
-                  return Promise.resolve({ data: nuovo, error: null });
+                  return Promise.resolve({ data: creati[0] ?? null, error: null });
+                },
+                then(resolve: (out: { data: IRaccoltaDifferenziata[]; error: null }) => void) {
+                  resolve({ data: creati, error: null });
                 },
               };
+              return res;
             },
           };
         },
@@ -174,5 +179,27 @@ describe('createRaccoltaDifferenziataService', () => {
       () => service.aggiorna('id-1', COND_A, { tipo_rifiuto: 'Vetro', giorno_settimana: 9 }),
       /giorno della settimana/,
     );
+    await assert.rejects(
+      () => service.creaMultipli(COND_A, { tipo_rifiuto: 'Vetro', giorni_settimana: [] }),
+      /almeno un giorno/,
+    );
+  });
+
+  it('creaMultipli inserisce un turno per ciascun giorno selezionato in ordine settimanale', async () => {
+    const { client, righe } = creaMockDb();
+    const service = createRaccoltaDifferenziataService(client);
+
+    const creati = await service.creaMultipli(COND_A, {
+      tipo_rifiuto: '  Umido / Organico ',
+      giorni_settimana: [5, 1, 3, 1],
+      note: ' Esporre entro le 7:00 ',
+    });
+
+    assert.equal(righe.length, 3);
+    assert.deepEqual(
+      creati.map((t) => t.giorno_settimana),
+      [1, 3, 5],
+    );
+    assert.ok(creati.every((t) => t.tipo_rifiuto === 'Umido / Organico' && t.note === 'Esporre entro le 7:00'));
   });
 });

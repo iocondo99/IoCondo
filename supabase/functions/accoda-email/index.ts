@@ -259,17 +259,22 @@ async function preparaRigheAssemblea(params: {
   mittente: MittenteAmministratore;
   assembleaId: string;
   secondaConvocazione?: string | null;
+  anteprima?: boolean;
 }): Promise<{ righe: RigaCodaInsert[]; saltateSenzaEmail: number }> {
   const { db, condominioId, condominioNome, amministratoreId, mittente, assembleaId } = params;
 
-  const { data: assemblea } = await db
+  let queryAssemblea = db
     .from('assemblee_testata')
     .select('id, condominio_id, stato, data, luogo, link_meet, tipo')
     .eq('id', assembleaId)
     .eq('condominio_id', condominioId)
-    .neq('stato', 'BOZZA')
-    .neq('stato', 'ANNULLATA')
-    .maybeSingle();
+    .neq('stato', 'ANNULLATA');
+
+  if (!params.anteprima) {
+    queryAssemblea = queryAssemblea.neq('stato', 'BOZZA');
+  }
+
+  const { data: assemblea } = await queryAssemblea.maybeSingle();
 
   if (!assemblea) throw new HttpError(404, 'Assemblea non trovata');
 
@@ -486,6 +491,7 @@ serve(async (req) => {
       mittente,
       assembleaId: uniqueIds[0]!,
       secondaConvocazione: payload.seconda_convocazione ?? null,
+      anteprima: payload.anteprima === true,
     });
   } else {
     risultato = await preparaRigheComunicazione({

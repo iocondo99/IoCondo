@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, type TextInput, View } from 'react-native';
+import {
+  Platform,
+  Pressable,
+  type PressableStateCallbackType,
+  StyleSheet,
+  Text,
+  type TextInput,
+  View,
+} from 'react-native';
 import { useRouter } from 'expo-router';
 import type { IRaccoltaDifferenziata } from '@iocondo/shared-types';
 import {
@@ -8,11 +16,15 @@ import {
   contestoGiorniRaccolta,
   filtraTurniRaccolta,
   metadatiTipoRifiuto,
+  nomeBreveGiornoSettimana,
   nomeGiornoSettimana,
+  normalizzaGiorniSettimana,
   ordinaTurniRaccolta,
   statisticheRaccolta,
   validaTurnoRaccolta,
+  validaTurniRaccoltaMultipli,
   type ErroriFormRaccolta,
+  type GiornoSettimana,
 } from '@iocondo/data';
 import {
   Alert,
@@ -37,9 +49,11 @@ import {
   Textarea,
   borderWidths,
   colors,
+  focusRing,
   radii,
   space,
   textStyle,
+  touchTarget,
   useBreakpoint,
   useToast,
   type DataColumn,
@@ -108,6 +122,7 @@ function AdminRaccoltaDifferenziataContenuto() {
   const [turnoInModifica, setTurnoInModifica] = useState<IRaccoltaDifferenziata | null>(null);
   const [tipoInput, setTipoInput] = useState('');
   const [giornoInput, setGiornoInput] = useState<string | null>(null);
+  const [giorniSelezionati, setGiorniSelezionati] = useState<GiornoSettimana[]>([]);
   const [noteInput, setNoteInput] = useState('');
   const [erroriForm, setErroriForm] = useState<ErroriFormRaccolta>({});
   const [erroreSalvataggio, setErroreSalvataggio] = useState<string | null>(null);
@@ -150,10 +165,12 @@ function AdminRaccoltaDifferenziataContenuto() {
     return filtraTurniRaccolta(turni, { giorno: giornoNum, ricerca });
   }, [turni, giornoFiltro, ricerca]);
 
-  const apriNuovoTurno = useCallback(() => {
+  const apriNuovoTurno = useCallback((giornoIniziale?: GiornoSettimana) => {
+    const giornoValido = typeof giornoIniziale === 'number' ? giornoIniziale : undefined;
     setTurnoInModifica(null);
     setTipoInput('');
-    setGiornoInput('1');
+    setGiornoInput(giornoValido ? String(giornoValido) : '1');
+    setGiorniSelezionati(giornoValido ? [giornoValido] : []);
     setNoteInput('');
     setErroriForm({});
     setErroreSalvataggio(null);
@@ -164,10 +181,22 @@ function AdminRaccoltaDifferenziataContenuto() {
     setTurnoInModifica(turno);
     setTipoInput(turno.tipo_rifiuto);
     setGiornoInput(String(turno.giorno_settimana));
+    setGiorniSelezionati([turno.giorno_settimana as GiornoSettimana]);
     setNoteInput(turno.note ?? '');
     setErroriForm({});
     setErroreSalvataggio(null);
     setModaleAperta(true);
+  }, []);
+
+  const toggleGiornoSelezionato = useCallback((giorno: GiornoSettimana) => {
+    setGiorniSelezionati((prev) =>
+      normalizzaGiorniSettimana(
+        prev.includes(giorno) ? prev.filter((g) => g !== giorno) : [...prev, giorno],
+      ),
+    );
+    setErroriForm((prev) =>
+      prev.giorno_settimana ? { ...prev, giorno_settimana: undefined } : prev,
+    );
   }, []);
 
   const apriDettaglioTurno = useCallback((turno: IRaccoltaDifferenziata) => {
@@ -199,24 +228,24 @@ function AdminRaccoltaDifferenziataContenuto() {
   }, [salvataggioInCorso]);
 
   const salvaTurno = useCallback(async () => {
-    const giornoNumero = giornoInput ? Number(giornoInput) : null;
-    const validazione = validaTurnoRaccolta({
-      tipo_rifiuto: tipoInput,
-      giorno_settimana: giornoNumero,
-      note: noteInput,
-    });
+    if (turnoInModifica) {
+      const giornoNumero = giornoInput ? Number(giornoInput) : null;
+      const validazione = validaTurnoRaccolta({
+        tipo_rifiuto: tipoInput,
+        giorno_settimana: giornoNumero,
+        note: noteInput,
+      });
 
-    if (!validazione.ok) {
-      setErroriForm(validazione.errori);
-      return;
-    }
+      if (!validazione.ok) {
+        setErroriForm(validazione.errori);
+        return;
+      }
 
-    setErroriForm({});
-    setErroreSalvataggio(null);
-    setSalvataggioInCorso(true);
+      setErroriForm({});
+      setErroreSalvataggio(null);
+      setSalvataggioInCorso(true);
 
-    try {
-      if (turnoInModifica) {
+      try {
         const aggiornato = await services.raccoltaDifferenziata.aggiorna(
           turnoInModifica.id,
           condominioId,
@@ -232,14 +261,54 @@ function AdminRaccoltaDifferenziataContenuto() {
           title: 'Turno aggiornato',
           message: `${aggiornato.tipo_rifiuto} (${nomeGiornoSettimana(aggiornato.giorno_settimana)}) salvato.`,
         });
-      } else {
-        const creato = await services.raccoltaDifferenziata.crea(condominioId, validazione.dati);
-        setTurni((prev) => ordinaTurniRaccolta([...prev, creato]));
-        setModaleAperta(false);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Non è stato possibile salvare il turno di raccolta.';
+        setErroreSalvataggio(msg);
+      } finally {
+        setSalvataggioInCorso(false);
+      }
+      return;
+    }
+
+    const validazione = validaTurniRaccoltaMultipli({
+      tipo_rifiuto: tipoInput,
+      giorni_settimana: giorniSelezionati,
+      note: noteInput,
+    });
+
+    if (!validazione.ok) {
+      setErroriForm(validazione.errori);
+      return;
+    }
+
+    setErroriForm({});
+    setErroreSalvataggio(null);
+    setSalvataggioInCorso(true);
+
+    try {
+      const creati = await services.raccoltaDifferenziata.creaMultipli(
+        condominioId,
+        validazione.dati,
+      );
+      setTurni((prev) => ordinaTurniRaccolta([...prev, ...creati]));
+      setModaleAperta(false);
+
+      const primo = creati[0];
+      if (creati.length === 1 && primo) {
         toast.show({
           tone: 'success',
           title: 'Turno inserito',
-          message: `${creato.tipo_rifiuto} (${nomeGiornoSettimana(creato.giorno_settimana)}) aggiunto al calendario.`,
+          message: `${primo.tipo_rifiuto} (${nomeGiornoSettimana(primo.giorno_settimana)}) aggiunto al calendario.`,
+        });
+      } else {
+        const etichetteGiorni = creati
+          .map((c) => nomeBreveGiornoSettimana(c.giorno_settimana))
+          .join(', ');
+        toast.show({
+          tone: 'success',
+          title: 'Turni inseriti',
+          message: `${validazione.dati.tipo_rifiuto} (${etichetteGiorni}) aggiunto al calendario per ${creati.length} giorni.`,
         });
       }
     } catch (err) {
@@ -249,7 +318,7 @@ function AdminRaccoltaDifferenziataContenuto() {
     } finally {
       setSalvataggioInCorso(false);
     }
-  }, [condominioId, giornoInput, noteInput, tipoInput, toast, turnoInModifica]);
+  }, [condominioId, giorniSelezionati, giornoInput, noteInput, tipoInput, toast, turnoInModifica]);
 
   const confermaEliminazione = useCallback(async () => {
     if (!turnoDaEliminare) return;
@@ -351,7 +420,7 @@ function AdminRaccoltaDifferenziataContenuto() {
         action={{
           label: 'Aggiungi ritiro',
           icon: 'calendar-plus',
-          onPress: apriNuovoTurno,
+          onPress: () => apriNuovoTurno(),
         }}
       />
 
@@ -382,10 +451,7 @@ function AdminRaccoltaDifferenziataContenuto() {
           oggi={contesto.oggi}
           daLunedi
           onPressTurno={apriDettaglioTurno}
-          onAggiungi={(giorno) => {
-            apriNuovoTurno();
-            setGiornoInput(String(giorno));
-          }}
+          onAggiungi={(giorno) => apriNuovoTurno(giorno)}
         />
       ) : null}
 
@@ -396,7 +462,11 @@ function AdminRaccoltaDifferenziataContenuto() {
         dismissible={!salvataggioInCorso}
         initialFocusRef={tipoInputRef}
         title={turnoInModifica ? 'Modifica turno di raccolta' : 'Nuovo turno di raccolta'}
-        description="Imposta la tipologia di rifiuto, il giorno settimanale di ritiro e le eventuali indicazioni per i residenti."
+        description={
+          turnoInModifica
+            ? 'Imposta la tipologia di rifiuto, il giorno settimanale di ritiro e le eventuali indicazioni per i residenti.'
+            : 'Imposta la tipologia di rifiuto, seleziona uno o più giorni settimanali di ritiro e aggiungi eventuali indicazioni per i residenti.'
+        }
         actions={
           <ModalActions>
             <Button
@@ -406,7 +476,13 @@ function AdminRaccoltaDifferenziataContenuto() {
               onPress={chiudiModale}
             />
             <Button
-              label={turnoInModifica ? 'Salva modifiche' : 'Salva turno'}
+              label={
+                turnoInModifica
+                  ? 'Salva modifiche'
+                  : giorniSelezionati.length > 1
+                    ? `Salva ${giorniSelezionati.length} turni`
+                    : 'Salva turno'
+              }
               loading={salvataggioInCorso}
               loadingLabel="Salvataggio…"
               icon="check"
@@ -436,21 +512,129 @@ function AdminRaccoltaDifferenziataContenuto() {
             disabled={salvataggioInCorso}
           />
 
-          <Select
-            label="Giorno della settimana"
-            required
-            options={OPZIONI_SELECT_GIORNI}
-            value={giornoInput}
-            onChange={(val) => {
-              setGiornoInput(val);
-              if (erroriForm.giorno_settimana) {
-                setErroriForm((prev) => ({ ...prev, giorno_settimana: undefined }));
-              }
-            }}
-            placeholder="Seleziona il giorno"
-            error={erroriForm.giorno_settimana}
-            disabled={salvataggioInCorso}
-          />
+          {turnoInModifica ? (
+            <Select
+              label="Giorno della settimana"
+              required
+              options={OPZIONI_SELECT_GIORNI}
+              value={giornoInput}
+              onChange={(val) => {
+                setGiornoInput(val);
+                if (erroriForm.giorno_settimana) {
+                  setErroriForm((prev) => ({ ...prev, giorno_settimana: undefined }));
+                }
+              }}
+              placeholder="Seleziona il giorno"
+              error={erroriForm.giorno_settimana}
+              disabled={salvataggioInCorso}
+            />
+          ) : (
+            <View style={styles.campoGruppo}>
+              <Text
+                style={[textStyle('label', breakpoint), styles.etichettaCampo]}
+                accessibilityLabel="Giorni della settimana (obbligatorio)"
+              >
+                Giorni della settimana{' '}
+                <Text style={styles.asteriscoObbligatorio}>*</Text>
+              </Text>
+
+              <View
+                style={styles.grigliaGiorni}
+                accessibilityLabel="Giorni della settimana (obbligatorio)"
+                aria-required
+                {...({ role: 'group' } as object)}
+              >
+                {GIORNI_SETTIMANA.map((g) => {
+                  const selezionato = giorniSelezionati.includes(g.numero);
+                  return (
+                    <Pressable
+                      key={g.numero}
+                      disabled={salvataggioInCorso}
+                      onPress={() => toggleGiornoSelezionato(g.numero)}
+                      accessibilityRole="checkbox"
+                      accessibilityState={{ checked: selezionato, disabled: salvataggioInCorso }}
+                      aria-checked={selezionato}
+                      accessibilityLabel={g.nome}
+                      style={(state) => {
+                        const statoWeb = state as PressableStateCallbackType & {
+                          hovered?: boolean;
+                          focused?: boolean;
+                        };
+                        const stileDisabilitato = salvataggioInCorso
+                          ? selezionato
+                            ? styles.chipGiornoAttivoDisabilitato
+                            : styles.chipGiornoInattivoDisabilitato
+                          : null;
+                        const stileHover = !salvataggioInCorso && statoWeb.hovered
+                          ? selezionato
+                            ? styles.chipGiornoAttivoHover
+                            : styles.chipGiornoHover
+                          : null;
+                        const stilePressed = !salvataggioInCorso && state.pressed
+                          ? selezionato
+                            ? styles.chipGiornoAttivoPressed
+                            : styles.chipGiornoPressed
+                          : null;
+
+                        return [
+                          styles.chipGiorno,
+                          selezionato ? styles.chipGiornoAttivo : styles.chipGiornoInattivo,
+                          erroriForm.giorno_settimana && !selezionato
+                            ? styles.chipGiornoErrore
+                            : null,
+                          stileHover,
+                          stilePressed,
+                          stileDisabilitato,
+                          Platform.OS === 'web' && statoWeb.focused ? focusRing : null,
+                        ];
+                      }}
+                    >
+                      {selezionato ? (
+                        <Icon
+                          name="check"
+                          size="indicator"
+                          color={salvataggioInCorso ? colors.text.muted : colors.text.inverse}
+                        />
+                      ) : null}
+                      <Text
+                        style={[
+                          textStyle('label', breakpoint),
+                          salvataggioInCorso
+                            ? styles.testoChipDisabilitato
+                            : selezionato
+                              ? styles.testoChipAttivo
+                              : styles.testoChipInattivo,
+                        ]}
+                      >
+                        {g.breve}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {erroriForm.giorno_settimana ? (
+                <View style={styles.rigaErroreCampo} role="alert">
+                  <Icon
+                    name="circle-alert"
+                    size="indicator"
+                    color={colors.semantic.error.foreground}
+                  />
+                  <Text
+                    style={[textStyle('secondary', breakpoint), styles.testoErroreCampo]}
+                  >
+                    {erroriForm.giorno_settimana}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={[textStyle('secondary', breakpoint), styles.testoAiutoCampo]}>
+                  {giorniSelezionati.length === 0
+                    ? 'Seleziona uno o più giorni: verrà creato un ritiro per ciascun giorno scelto.'
+                    : `Giorni selezionati (${giorniSelezionati.length}): ${giorniSelezionati.map(nomeGiornoSettimana).join(', ')}.`}
+                </Text>
+              )}
+            </View>
+          )}
 
           <Textarea
             label="Note e orari di esposizione"
@@ -647,6 +831,85 @@ const styles = StyleSheet.create({
   },
   formModale: {
     gap: space[4],
+  },
+  campoGruppo: {
+    gap: space[2],
+  },
+  etichettaCampo: {
+    color: colors.text.primary,
+  },
+  asteriscoObbligatorio: {
+    color: colors.semantic.error.foreground,
+  },
+  grigliaGiorni: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space[2],
+  },
+  chipGiorno: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space[1],
+    minHeight: touchTarget.control,
+    paddingHorizontal: space[3] - borderWidths.thin,
+    paddingVertical: space[2] - borderWidths.thin,
+    borderRadius: radii.control,
+    borderWidth: borderWidths.thin,
+  },
+  chipGiornoAttivo: {
+    backgroundColor: colors.action.default,
+    borderColor: colors.action.default,
+  },
+  chipGiornoAttivoHover: {
+    backgroundColor: colors.action.hover,
+    borderColor: colors.action.hover,
+  },
+  chipGiornoAttivoPressed: {
+    backgroundColor: colors.action.pressed,
+    borderColor: colors.action.pressed,
+  },
+  chipGiornoInattivo: {
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
+  },
+  chipGiornoErrore: {
+    borderColor: colors.semantic.error.foreground,
+  },
+  chipGiornoHover: {
+    backgroundColor: colors.background,
+  },
+  chipGiornoPressed: {
+    backgroundColor: colors.border,
+  },
+  chipGiornoAttivoDisabilitato: {
+    backgroundColor: colors.border,
+    borderColor: colors.border,
+  },
+  chipGiornoInattivoDisabilitato: {
+    backgroundColor: colors.background,
+    borderColor: colors.border,
+  },
+  testoChipAttivo: {
+    color: colors.text.inverse,
+  },
+  testoChipInattivo: {
+    color: colors.text.primary,
+  },
+  testoChipDisabilitato: {
+    color: colors.text.muted,
+  },
+  rigaErroreCampo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[1],
+  },
+  testoErroreCampo: {
+    color: colors.semantic.error.foreground,
+    flexShrink: 1,
+  },
+  testoAiutoCampo: {
+    color: colors.text.secondary,
   },
   testoPrimario: {
     color: colors.text.primary,

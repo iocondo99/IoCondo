@@ -9,10 +9,12 @@ import {
   giornoSuccessivo,
   nomeBreveGiornoSettimana,
   nomeGiornoSettimana,
+  normalizzaGiorniSettimana,
   ordinaTurniRaccolta,
   raggruppaTurniPerGiorno,
   statisticheRaccolta,
   turniDelGiorno,
+  validaTurniRaccoltaMultipli,
   validaTurnoRaccolta,
   metadatiTipoRifiuto,
 } from './raccoltaDifferenziataLogic.ts';
@@ -257,6 +259,31 @@ test('metadatiTipoRifiuto associa categoria, icona e tono appropriati', () => {
     categoria: 'altro',
     icona: 'trash-2',
     tono: 'neutral',
+  });
+});
+
+test('normalizzaGiorniSettimana e validaTurniRaccoltaMultipli', () => {
+  assert.deepEqual(normalizzaGiorniSettimana([5, 1, 5, 9, 0, 3]), [1, 3, 5]);
+
+  const vuoto = validaTurniRaccoltaMultipli({ tipo_rifiuto: '', giorni_settimana: [] });
+  assert.equal(vuoto.ok, false);
+  if (!vuoto.ok) {
+    assert.ok(vuoto.errori.tipo_rifiuto);
+    assert.ok(vuoto.errori.giorno_settimana);
+  }
+
+  const valido = validaTurniRaccoltaMultipli({
+    tipo_rifiuto: '  Umido / Organico  ',
+    giorni_settimana: [4, 1, 4],
+    note: '  Entro le 7:00 ',
+  });
+  assert.deepEqual(valido, {
+    ok: true,
+    dati: {
+      tipo_rifiuto: 'Umido / Organico',
+      giorni_settimana: [1, 4],
+      note: 'Entro le 7:00',
+    },
   });
 });
 

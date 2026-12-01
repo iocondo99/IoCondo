@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Linking,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -13,7 +11,6 @@ import {
   Card,
   DateTimePicker,
   FilterChips,
-  Icon,
   Input,
   LoadingState,
   Modal,
@@ -25,10 +22,7 @@ import {
   SearchBar,
   Select,
   StatCard,
-  borderWidths,
   colors,
-  focusRing,
-  radii,
   space,
   textStyle,
   useBreakpoint,
@@ -41,12 +35,11 @@ import {
 import {
   badgeStatoAssembleaAdmin,
   filtraAssembleeAdmin,
+  formattaLuogoConvocazioni,
   riepilogoAssembleeAdmin,
   validaNuovaAssemblea,
   type AssembleaAdminView,
   type FiltriAssembleeAdmin,
-  type ModalitaAssembleaAdmin,
-  type StatoAssembleaAdmin,
   type TipoAssembleaAdmin,
 } from '@iocondo/data';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
@@ -112,15 +105,12 @@ function AdminAssembleeContenuto() {
 
   // Modale Nuova Assemblea
   const [modaleNuovaAperta, setModaleNuovaAperta] = useState(false);
-  const [inviaEmailConvocazione, setInviaEmailConvocazione] = useState(true);
   const [tipoScelto, setTipoScelto] = useState<TipoAssembleaAdmin>('ORDINARIA');
-  const [modalitaScelta, setModalitaScelta] = useState<ModalitaAssembleaAdmin>('IBRIDA');
   const [dataPrimaConv, setDataPrimaConv] = useState('');
+  const [mostraSecondaConv, setMostraSecondaConv] = useState(false);
   const [dataSecondaConv, setDataSecondaConv] = useState('');
   const [luogoInput, setLuogoInput] = useState('Sala Condominiale');
-  const [linkMeetInput, setLinkMeetInput] = useState('https://meet.google.com/');
   const [tabellaSelezionataId, setTabellaSelezionataId] = useState('');
-  const [salvaComeBozza, setSalvaComeBozza] = useState(false);
   const [erroriForm, setErroriForm] = useState<Record<string, string>>({});
   const [salvataggioInCorso, setSalvataggioInCorso] = useState(false);
 
@@ -181,29 +171,53 @@ function AdminAssembleeContenuto() {
   // Reset e apertura modale
   const apriModaleNuova = () => {
     setTipoScelto('ORDINARIA');
-    setModalitaScelta('PRESENZA');
 
-    // Preimposta date di default (domani ore 08:00 prima conv, dopodomani ore 18:30 seconda conv)
+    // Preimposta data/ora di default per la 1ª convocazione (domani ore 08:00)
     const d1 = new Date(Date.now() + 24 * 3600 * 1000);
-    const d2 = new Date(Date.now() + 48 * 3600 * 1000);
     const d1Str = `${d1.getFullYear()}-${String(d1.getMonth() + 1).padStart(2, '0')}-${String(d1.getDate()).padStart(2, '0')}T08:00`;
-    const d2Str = `${d2.getFullYear()}-${String(d2.getMonth() + 1).padStart(2, '0')}-${String(d2.getDate()).padStart(2, '0')}T18:30`;
 
     setDataPrimaConv(d1Str);
-    setDataSecondaConv(d2Str);
+    setMostraSecondaConv(false);
+    setDataSecondaConv('');
     setLuogoInput(condominio ? `Sala riunioni c/o ${condominio.nome}` : 'Sala Condominiale');
-    setLinkMeetInput('');
-    setSalvaComeBozza(false);
     setErroriForm({});
     setModaleNuovaAperta(true);
   };
 
-  // Creazione assemblea
+  const attivaSecondaConv = () => {
+    const baseMs = dataPrimaConv ? new Date(dataPrimaConv).getTime() : Number.NaN;
+    const d2 = !Number.isNaN(baseMs)
+      ? new Date(baseMs + 24 * 3600 * 1000)
+      : new Date(Date.now() + 48 * 3600 * 1000);
+    const d2Str = `${d2.getFullYear()}-${String(d2.getMonth() + 1).padStart(2, '0')}-${String(d2.getDate()).padStart(2, '0')}T18:30`;
+    setDataSecondaConv(d2Str);
+    setMostraSecondaConv(true);
+    setErroriForm((prev) => {
+      if (!prev.dataSecondaConvocazione) return prev;
+      const next = { ...prev };
+      delete next.dataSecondaConvocazione;
+      return next;
+    });
+  };
+
+  const rimuoviSecondaConv = () => {
+    setMostraSecondaConv(false);
+    setDataSecondaConv('');
+    setErroriForm((prev) => {
+      if (!prev.dataSecondaConvocazione) return prev;
+      const next = { ...prev };
+      delete next.dataSecondaConvocazione;
+      return next;
+    });
+  };
+
+  // Creazione assemblea in bozza (poi in dettaglio si aggiungono ODG e si clicca "Convoca")
   const handleCreaAssemblea = async () => {
+    const secondaOpzionale = mostraSecondaConv ? dataSecondaConv : undefined;
     const validazione = validaNuovaAssemblea({
       tipo: tipoScelto,
       dataPrimaConvocazione: dataPrimaConv,
-      dataSecondaConvocazione: dataSecondaConv,
+      dataSecondaConvocazione: secondaOpzionale,
       modalita: 'PRESENZA',
       luogo: luogoInput,
     });
@@ -217,13 +231,15 @@ function AdminAssembleeContenuto() {
     setSalvataggioInCorso(true);
 
     try {
-      // Formatta la nota del luogo con gli orari di 1ª e 2ª convocazione
-      const d1Formatted = dataPrimaConv.replace('T', ' ore ');
-      const d2Formatted = dataSecondaConv.replace('T', ' ore ');
-      const luogoDettagliato = `1ª conv.: ${d1Formatted} - 2ª conv.: ${d2Formatted}. Luogo: ${luogoInput.trim()}`;
+      const luogoDettagliato = formattaLuogoConvocazioni({
+        dataPrimaConvocazione: dataPrimaConv,
+        dataSecondaConvocazione: secondaOpzionale,
+        luogo: luogoInput,
+      });
 
-      // La data principale dell'assemblea corrisponde alla seconda convocazione (data effettiva della seduta)
-      const dataIso = new Date(dataSecondaConv).toISOString();
+      const dataRiferimento =
+        mostraSecondaConv && dataSecondaConv.trim().length > 0 ? dataSecondaConv : dataPrimaConv;
+      const dataIso = new Date(dataRiferimento).toISOString();
 
       const res = await services.assembleeAdmin.creaAssemblea({
         condominioId: condominio.id,
@@ -231,44 +247,25 @@ function AdminAssembleeContenuto() {
         modalita: 'PRESENZA',
         data: dataIso,
         dataPrimaConvocazione: dataPrimaConv,
-        dataSecondaConvocazione: dataSecondaConv,
+        dataSecondaConvocazione: mostraSecondaConv && dataSecondaConv.trim() ? dataSecondaConv : null,
         luogo: luogoDettagliato,
         linkMeet: null,
         tabellaMillesimaleId: tabellaSelezionataId || null,
-        stato: salvaComeBozza ? 'BOZZA' : 'CONVOCATA',
+        stato: 'BOZZA',
       });
 
       if (!res.ok || !res.id) {
         throw new Error(res.errore || 'Errore durante la creazione.');
       }
 
-      let notaEmail = '';
-      if (!salvaComeBozza && inviaEmailConvocazione) {
-        try {
-          const esitoEmail = await services.codaEmail.accodaEmail({
-            condominioId: condominio.id,
-            tipoEvento: 'CONVOCAZIONE_ASSEMBLEA',
-            riferimentoId: res.id,
-            secondaConvocazione: dataSecondaConv ? new Date(dataSecondaConv).toISOString() : null,
-          });
-          if (esitoEmail.accodate > 0) {
-            notaEmail = ` (${esitoEmail.accodate} email accodate)`;
-          }
-        } catch {
-          notaEmail = ' (Convocazione salvata; accodamento email non riuscito.)';
-        }
-      }
-
       toast.show({
         tone: 'success',
-        message: salvaComeBozza
-          ? 'Bozza assemblea salvata.'
-          : `Assemblea convocata con successo!${notaEmail}`,
+        message: 'Assemblea creata in bozza. Aggiungi i punti dell’ODG e poi clicca "Convoca".',
       });
       setModaleNuovaAperta(false);
       void caricaDati();
 
-      // Naviga direttamente alla schermata di dettaglio e conduzione
+      // Naviga direttamente alla schermata di dettaglio per compilare l'ODG e convocare
       router.push(`/admin/assemblee/${res.id}` as Href);
     } catch (err: any) {
       toast.show({
@@ -364,7 +361,7 @@ function AdminAssembleeContenuto() {
 
   return (
     <View style={styles.pagina}>
-      {/* 1. PageHeader ufficiale con pulsante primario "Convoca nuova assemblea" */}
+      {/* 1. PageHeader ufficiale con pulsante primario "Crea nuova assemblea" */}
       <PageHeader
         title="Assemblee del Condominio"
         subtitle={
@@ -373,7 +370,7 @@ function AdminAssembleeContenuto() {
             : 'Convocazione, gestione presenze, votazioni nominali e verbali approvati.'
         }
         action={{
-          label: 'Convoca nuova assemblea',
+          label: 'Crea nuova assemblea',
           icon: 'calendar-plus',
           onPress: apriModaleNuova,
         }}
@@ -469,17 +466,19 @@ function AdminAssembleeContenuto() {
               description:
                 filtroRicerca || filtroStato !== 'tutte'
                   ? 'Nessun risultato corrisponde ai filtri selezionati.'
-                  : 'Non ci sono ancora assemblee registrate in questo condominio. Usa il pulsante in alto per convocare la prima seduta.',
+                  : 'Non ci sono ancora assemblee registrate in questo condominio. Usa "Crea nuova assemblea" in alto per iniziare.',
             }}
           />
         )}
       </Card>
 
-      {/* 4. Modale Accessibile "Nuova Assemblea" */}
+      {/* 4. Modale Accessibile "Crea nuova assemblea" */}
       <Modal
         visible={modaleNuovaAperta}
         onClose={() => setModaleNuovaAperta(false)}
-        title="Convoca nuova assemblea"
+        dismissible={!salvataggioInCorso}
+        title="Crea nuova assemblea"
+        description="Imposta tipologia, prima convocazione (e un’eventuale seconda convocazione) e luogo. Potrai aggiungere i punti ODG prima di inviare la convocazione."
         actions={
           <ModalActions>
             <Button
@@ -490,8 +489,8 @@ function AdminAssembleeContenuto() {
             />
             <Button
               variant="primary"
-              label={salvaComeBozza ? 'Salva bozza' : 'Conferma e convoca'}
-              icon={salvaComeBozza ? 'file-text' : 'calendar-plus'}
+              label="Crea assemblea"
+              icon="calendar-plus"
               onPress={handleCreaAssemblea}
               loading={salvataggioInCorso}
             />
@@ -510,28 +509,83 @@ function AdminAssembleeContenuto() {
             <View style={styles.colInput}>
               <DateTimePicker
                 label="Data e ora 1ª Convocazione"
+                required
                 value={dataPrimaConv}
-                onChange={setDataPrimaConv}
+                onChange={(val) => {
+                  setDataPrimaConv(val);
+                  if (erroriForm.dataPrimaConvocazione) {
+                    setErroriForm((prev) => {
+                      const next = { ...prev };
+                      delete next.dataPrimaConvocazione;
+                      return next;
+                    });
+                  }
+                }}
                 error={erroriForm.dataPrimaConvocazione}
+                disabled={salvataggioInCorso}
               />
             </View>
 
-            <View style={styles.colInput}>
-              <DateTimePicker
-                label="Data e ora 2ª Convocazione"
-                value={dataSecondaConv}
-                onChange={setDataSecondaConv}
-                error={erroriForm.dataSecondaConvocazione}
-              />
-            </View>
+            {mostraSecondaConv ? (
+              <View style={styles.bloccoSecondaConv}>
+                <View style={styles.colInput}>
+                  <DateTimePicker
+                    label="Data e ora 2ª Convocazione"
+                    value={dataSecondaConv}
+                    onChange={(val) => {
+                      setDataSecondaConv(val);
+                      if (erroriForm.dataSecondaConvocazione) {
+                        setErroriForm((prev) => {
+                          const next = { ...prev };
+                          delete next.dataSecondaConvocazione;
+                          return next;
+                        });
+                      }
+                    }}
+                    error={erroriForm.dataSecondaConvocazione}
+                    disabled={salvataggioInCorso}
+                  />
+                </View>
+                <View style={styles.azioneRimuoviSeconda}>
+                  <Button
+                    variant="text"
+                    label="Rimuovi 2ª convocazione"
+                    icon="trash-2"
+                    onPress={rimuoviSecondaConv}
+                    disabled={salvataggioInCorso}
+                  />
+                </View>
+              </View>
+            ) : (
+              <View style={styles.azioneAggiungiSeconda}>
+                <Button
+                  variant="secondary"
+                  label="Aggiungi 2ª convocazione"
+                  icon="plus"
+                  onPress={attivaSecondaConv}
+                  disabled={salvataggioInCorso}
+                />
+              </View>
+            )}
           </View>
 
           <Input
-            label="Luogo di svolgimento (in presenza) *"
+            label="Luogo di svolgimento (in presenza)"
+            required
             value={luogoInput}
-            onChangeText={setLuogoInput}
+            onChangeText={(val) => {
+              setLuogoInput(val);
+              if (erroriForm.luogo) {
+                setErroriForm((prev) => {
+                  const next = { ...prev };
+                  delete next.luogo;
+                  return next;
+                });
+              }
+            }}
             placeholder="Es. Sala Condominiale, Studio Amministratore..."
             error={erroriForm.luogo}
+            disabled={salvataggioInCorso}
           />
 
           {opzioniTabelle.length > 0 && (
@@ -541,49 +595,8 @@ function AdminAssembleeContenuto() {
               value={tabellaSelezionataId}
               onChange={setTabellaSelezionataId}
               helperText="Utilizzata per il calcolo automatico del quorum costitutivo e deliberativo."
+              disabled={salvataggioInCorso}
             />
-          )}
-
-          <Pressable
-            role="checkbox"
-            aria-checked={salvaComeBozza}
-            onPress={() => setSalvaComeBozza(!salvaComeBozza)}
-            style={({ pressed }) => [
-              styles.checkboxRiga,
-              pressed && { opacity: 0.8 },
-            ]}
-          >
-            <View style={[styles.checkboxBox, salvaComeBozza && styles.checkboxAttivo]}>
-              {salvaComeBozza && <Icon name="check" size="indicator" color={colors.surface} />}
-            </View>
-            <View style={styles.checkboxTestoContainer}>
-              <Text style={styles.checkboxLabel}>Salva come bozza</Text>
-              <Text style={styles.checkboxDesc}>
-                La convocazione non sarà visibile ai residenti finché non verrà pubblicata.
-              </Text>
-            </View>
-          </Pressable>
-
-          {!salvaComeBozza && (
-            <Pressable
-              role="checkbox"
-              aria-checked={inviaEmailConvocazione}
-              onPress={() => setInviaEmailConvocazione(!inviaEmailConvocazione)}
-              style={({ pressed }) => [
-                styles.checkboxRiga,
-                pressed && { opacity: 0.8 },
-              ]}
-            >
-              <View style={[styles.checkboxBox, inviaEmailConvocazione && styles.checkboxAttivo]}>
-                {inviaEmailConvocazione && <Icon name="check" size="indicator" color={colors.surface} />}
-              </View>
-              <View style={styles.checkboxTestoContainer}>
-                <Text style={styles.checkboxLabel}>Invia convocazione via email</Text>
-                <Text style={styles.checkboxDesc}>
-                  Accoda automaticamente l’email di convocazione ai condòmini con indirizzo valido.
-                </Text>
-              </View>
-            </Pressable>
           )}
         </View>
       </Modal>
@@ -663,38 +676,14 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     width: '100%',
   },
-  checkboxRiga: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space[3],
-    paddingVertical: space[2],
+  bloccoSecondaConv: {
+    gap: space[2],
+    alignSelf: 'stretch',
   },
-  checkboxBox: {
-    width: 20,
-    height: 20,
-    borderRadius: radii.badge,
-    borderWidth: borderWidths.thin,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
+  azioneAggiungiSeconda: {
+    alignSelf: 'flex-start',
   },
-  checkboxAttivo: {
-    backgroundColor: colors.action.default,
-    borderColor: colors.action.default,
-  },
-  checkboxTestoContainer: {
-    flex: 1,
-    gap: 2,
-  },
-  checkboxLabel: {
-    ...textStyle('body'),
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  checkboxDesc: {
-    ...textStyle('secondary'),
-    color: colors.text.secondary,
+  azioneRimuoviSeconda: {
+    alignSelf: 'flex-start',
   },
 });

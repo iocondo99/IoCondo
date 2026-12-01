@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Linking,
   Platform,
@@ -43,6 +43,7 @@ import {
   calcolaQuorumCostitutivo,
   calcolaQuorumDeliberativo,
   esportaTestoVerbalePunto,
+  estraiSecondaConvocazioneDaLuogo,
   generaTabellaNominalePunto,
   verificaCumuloDeleghe,
   type ConvocazioneAttiva,
@@ -94,7 +95,8 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
   const [invioEmailInCorso, setInvioEmailInCorso] = useState(false);
 
   // Convocazione attiva per il calcolo del Quorum Costitutivo (1ª o 2ª conv)
-  const [convocazioneAttiva, setConvocazioneAttiva] = useState<ConvocazioneAttiva>('SECONDA');
+  const [convocazioneAttiva, setConvocazioneAttiva] = useState<ConvocazioneAttiva>('PRIMA');
+  const ultimoIdInizializzatoRef = useRef<string | null>(null);
 
   // Mappa presenze locale modificabile
   const [presenzeLocali, setPresenzeLocali] = useState<Record<string, PresenzaUnitaView>>({});
@@ -151,6 +153,10 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
       }
       setDettaglio(data);
       setPresenzeLocali(data.presenzeMap);
+      if (ultimoIdInizializzatoRef.current !== assembleaId) {
+        ultimoIdInizializzatoRef.current = assembleaId;
+        setConvocazioneAttiva(data.convocazioneDefault);
+      }
 
       // Inizializza tipo delibera per ciascun punto ODG
       const mapTipi: Record<string, TipoDelibera> = {};
@@ -332,6 +338,7 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         condominioId: condominio.id,
         tipoEvento: 'CONVOCAZIONE_ASSEMBLEA',
         riferimentoId: dettaglio.assemblea.id,
+        secondaConvocazione: estraiSecondaConvocazioneDaLuogo(dettaglio.assemblea.luogo),
       });
       setDestinatariEmail(anteprima.destinatari ?? []);
     } catch {
@@ -344,20 +351,42 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
   const handleInviaConvocazioneEmail = async () => {
     if (!condominio?.id || !dettaglio || invioEmailInCorso) return;
     setInvioEmailInCorso(true);
+    const eraBozza = dettaglio.assemblea.stato === 'BOZZA';
     try {
+      if (eraBozza) {
+        const resStato = await services.assembleeAdmin.aggiornaStatoAssemblea(
+          dettaglio.assemblea.id,
+          'CONVOCATA',
+        );
+        if (!resStato.ok) {
+          throw new Error(resStato.errore || 'Impossibile aggiornare lo stato dell’assemblea.');
+        }
+      }
+
       const esito = await services.codaEmail.accodaEmail({
         condominioId: condominio.id,
         tipoEvento: 'CONVOCAZIONE_ASSEMBLEA',
         riferimentoId: dettaglio.assemblea.id,
+        secondaConvocazione: estraiSecondaConvocazioneDaLuogo(dettaglio.assemblea.luogo),
       });
+
       toast.show({
         tone: 'success',
-        message:
-          esito.accodate > 0
+        message: eraBozza
+          ? esito.accodate > 0
+            ? `Assemblea convocata! Email accodate per ${esito.accodate} destinatari.`
+            : 'Assemblea convocata! Nessuna nuova email da accodare.'
+          : esito.accodate > 0
             ? `Convocazione accodata per ${esito.accodate} destinatari.`
             : 'Nessuna nuova email da accodare (già inviate o indirizzi assenti).',
       });
+      if (eraBozza) {
+        void caricaDati();
+      }
     } catch (err) {
+      if (eraBozza) {
+        void caricaDati();
+      }
       toast.show({
         tone: 'error',
         message: err instanceof Error ? err.message : 'Impossibile accodare le email di convocazione.',
@@ -571,6 +600,16 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
 
           {/* Azioni di stato rapido */}
           <View style={[styles.azioniTestata, isMobile && styles.azioniTestataMobile]}>
+            {assemblea.stato === 'BOZZA' && (
+              <Button
+                fullWidth={isMobile}
+                variant="primary"
+                label="Convoca"
+                icon="mail"
+                onPress={() => void apriConfermaInvioEmail()}
+                loading={invioEmailInCorso}
+              />
+            )}
 
             {assemblea.stato === 'CONVOCATA' && (
               <Button
@@ -918,13 +957,9 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
 
         {puntiOdg.length === 0 ? (
           <View style={styles.statoVuoto}>
-            <Text style={styles.testoMuted}>Nessun punto all’ordine del giorno configurato.</Text>
-            <Button
-              variant="primary"
-              label="Aggiungi primo punto"
-              icon="plus"
-              onPress={() => setModaleNuovoPuntoAperta(true)}
-            />
+            <Text style={styles.testoMuted}>
+              Nessun punto all’ordine del giorno configurato. Usa "Aggiungi punto all'ODG" qui sopra.
+            </Text>
           </View>
         ) : (
           <View style={styles.listaPuntiOdg}>
@@ -1318,7 +1353,7 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
       </Card>
 
       {/* Azione di Conclusione Assemblea in fondo a destra dopo Sezione 3 */}
-      {assemblea.stato !== 'CONCLUSA' && (
+      {assemblea.stato !== 'BOZZA' && assemblea.stato !== 'CONCLUSA' && (
         <View style={styles.footerFinePagina}>
           <Button
             variant="primary"
@@ -1369,14 +1404,24 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         </View>
       </Modal>
 
-      {/* ConfirmDialog Concludi Assemblea */}
+      {/* ConfirmDialog Convoca / Invia convocazione via email */}
       <ConfirmDialog
         visible={dialogInvioEmailAperto}
         onCancel={() => setDialogInvioEmailAperto(false)}
         onConfirm={handleInviaConvocazioneEmail}
-        title="Inviare la convocazione via email?"
-        description="La convocazione verrà inviata via email a tutti i condòmini del condominio con un indirizzo registrato. Chi l'ha già ricevuta non la riceverà di nuovo."
-        confirmLabel="Invia email"
+        title={
+          assemblea.stato === 'BOZZA'
+            ? 'Convocare l’assemblea e inviare le email?'
+            : 'Inviare la convocazione via email?'
+        }
+        description={
+          assemblea.stato === 'BOZZA'
+            ? puntiOdg.length === 0
+              ? 'Attenzione: non hai ancora inserito punti all’Ordine del Giorno. Confermando, l’assemblea passerà a CONVOCATA e verranno inviate le email ai condòmini con indirizzo registrato.'
+              : `L’assemblea passerà a CONVOCATA e la convocazione con ${puntiOdg.length} ${puntiOdg.length === 1 ? 'punto ODG' : 'punti ODG'} verrà inviata via email a tutti i condòmini con indirizzo registrato.`
+            : 'La convocazione verrà inviata via email a tutti i condòmini del condominio con un indirizzo registrato. Chi l’ha già ricevuta non la riceverà di nuovo.'
+        }
+        confirmLabel={assemblea.stato === 'BOZZA' ? 'Convoca e invia email' : 'Invia email'}
         cancelLabel="Annulla"
         destructive={false}
       >

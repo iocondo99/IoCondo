@@ -10,7 +10,7 @@ import { isEmailValida } from './invitiAdminLogic.ts';
 
 describe('Admin Regression & Quality Audit Suite', () => {
   describe('Assemblee: Validazione date convocazioni (art. 66 disp. att. c.c.)', () => {
-    it('rileva campi vuoti obbligatori per 1ª e 2ª convocazione', () => {
+    it('rileva campo vuoto obbligatorio per 1ª convocazione e accetta assenza della 2ª opzionale', () => {
       const res = validaNuovaAssemblea({
         tipo: 'ORDINARIA',
         dataPrimaConvocazione: '',
@@ -20,7 +20,15 @@ describe('Admin Regression & Quality Audit Suite', () => {
       });
       assert.equal(res.valido, false);
       assert.ok(res.errori.dataPrimaConvocazione);
-      assert.ok(res.errori.dataSecondaConvocazione);
+      assert.equal(res.errori.dataSecondaConvocazione, undefined);
+
+      const soloPrima = validaNuovaAssemblea({
+        tipo: 'ORDINARIA',
+        dataPrimaConvocazione: '2026-11-20T18:00',
+        modalita: 'PRESENZA',
+        luogo: 'Sala Condominiale',
+      });
+      assert.equal(soloPrima.valido, true);
     });
 
     it('accetta convocazioni valide con 2ª convocazione successiva alla 1ª', () => {

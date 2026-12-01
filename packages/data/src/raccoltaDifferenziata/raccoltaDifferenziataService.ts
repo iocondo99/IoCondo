@@ -2,7 +2,9 @@ import type { IRaccoltaDifferenziata, TablesInsert, TablesUpdate } from '@iocond
 import type { TypedSupabaseClient } from '@iocondo/supabase-client';
 import {
   ordinaTurniRaccolta,
+  validaTurniRaccoltaMultipli,
   validaTurnoRaccolta,
+  type InputTurniRaccoltaMultipli,
   type InputTurnoRaccolta,
 } from './raccoltaDifferenziataLogic.ts';
 
@@ -61,6 +63,37 @@ export function createRaccoltaDifferenziataService(db: TypedSupabaseClient) {
 
       if (error || !data) throw estraiErrore(error, 'Errore durante il salvataggio del turno.');
       return data as IRaccoltaDifferenziata;
+    },
+
+    async creaMultipli(
+      condominioId: string,
+      input: InputTurniRaccoltaMultipli,
+    ): Promise<IRaccoltaDifferenziata[]> {
+      const validazione = validaTurniRaccoltaMultipli(input);
+      if (!validazione.ok) {
+        const primoErrore =
+          validazione.errori.tipo_rifiuto ??
+          validazione.errori.giorno_settimana ??
+          validazione.errori.note ??
+          'Dati del turno non validi.';
+        throw new Error(primoErrore);
+      }
+
+      const payloads: TablesInsert<'raccolta_differenziata'>[] =
+        validazione.dati.giorni_settimana.map((giorno) => ({
+          condominio_id: condominioId,
+          tipo_rifiuto: validazione.dati.tipo_rifiuto,
+          giorno_settimana: giorno,
+          note: validazione.dati.note,
+        }));
+
+      const { data, error } = await db
+        .from('raccolta_differenziata')
+        .insert(payloads)
+        .select(COLONNE_RACCOLTA);
+
+      if (error || !data) throw estraiErrore(error, 'Errore durante il salvataggio dei turni.');
+      return ordinaTurniRaccolta(data as IRaccoltaDifferenziata[]);
     },
 
     async aggiorna(
