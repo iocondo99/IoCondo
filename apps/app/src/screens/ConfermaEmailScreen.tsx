@@ -50,7 +50,7 @@ export function ConfermaEmailScreen() {
         <View style={styles.form}>
           <Alert tone="warning" message="Il link è scaduto o è già stato usato." />
           <Text style={[textStyle('body', breakpoint), styles.testo]}>
-            Entra nell’app e chiedi di nuovo il cambio email da Impostazioni → Sicurezza dell’account.
+            Entra nell’app e chiedi di nuovo il cambio email da Impostazioni → Accesso e sicurezza.
           </Text>
           <Button label="Vai all’app" fullWidth onPress={vai} />
         </View>

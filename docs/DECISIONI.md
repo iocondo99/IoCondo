@@ -121,3 +121,10 @@ Verifiche fatte sullo schema reale (sola lettura): `utenti.id` è FK di `auth.us
 ## 2026-11-06 — Modulo Amministratore: Contabilità rimandata, precedenza a Documenti ed Assemblee
 - **Decisione:** su indicazione esplicita dell'utente, lo sviluppo della sezione Contabilità (`/admin/contabilita`: bilanci, prima nota movimenti, emissione rate e riconciliazioni) viene temporaneamente rimandato a dopo il completamento dei moduli Documenti (`/admin/documenti`), Assemblee (`/admin/assemblee`) e Impostazioni (`/admin/impostazioni`).
 - **Ordine aggiornato per l'Amministratore:** Passo 5 Manutenzione (completato) → Passo 6 Documenti (`/admin/documenti`) → Passo 7 Assemblee (`/admin/assemblee`) → Passo 8 Impostazioni (`/admin/impostazioni`) → Contabilità.
+
+## 2026-12-01 — Restyling Impostazioni e verifica password attuale
+- **Layout Impostazioni (`/impostazioni`, `/admin/impostazioni`, `/superadmin/impostazioni`):**
+  - Prima riga a due colonne affiancate su desktop (`Profilo personale` a sinistra, `Accesso e sicurezza` a destra con pari altezza), seguita da due schede a tutta larghezza: `Preferenze notifiche` (con controlli `Switch` a destra e nota di salvataggio automatico in basso) e `Sessione` (con pulsante distruttivo `Esci dall'account` centrato a destra).
+  - Rimosso il riquadro `Dati dell'appartamento` da `Profilo personale` per mantenere la scheda uniforme tra tutti i ruoli e allineata con `Accesso e sicurezza`.
+  - In `Accesso e sicurezza`, i pulsanti `Cambia email` e `Cambia password` mantengono il flusso a sottosezioni (`?sezione=email` e `?sezione=password`); la voce `Elimina account` (GDPR, `?sezione=elimina`) compare come riga opzionale in fondo a `Accesso e sicurezza` solo quando `statoEliminazione === 'OK'`.
+- **Cambio password con verifica della password attuale:** in `?sezione=password` sono richiesti `Password attuale`, `Nuova password` e `Conferma nuova password`; `profiloService.cambiaPassword` verifica prima la password attuale tramite `db.auth.signInWithPassword` prima di invocare `db.auth.updateUser({ password })`.

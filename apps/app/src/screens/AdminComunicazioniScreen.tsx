@@ -565,11 +565,7 @@ function AdminComunicazioniContenuto() {
                   onPress: azzeraFiltri,
                   icon: 'refresh-cw',
                 }
-              : {
-                  label: 'Pubblica comunicazione',
-                  onPress: apriModaleNuovaComunicazione,
-                  icon: 'plus',
-                },
+              : undefined,
           }}
         />
       </Card>

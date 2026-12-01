@@ -12,6 +12,7 @@ export interface DettagliUnitaUtente {
 
 import { invokeFunction, type TypedSupabaseClient } from '@iocondo/supabase-client';
 import type { INotifica } from '@iocondo/shared-types';
+import { classifyAuthError } from '../auth/authMessages.ts';
 import {
   risolviAssegnazioni,
   type CondominioBreve,
@@ -285,7 +286,28 @@ export function createProfiloService(db: TypedSupabaseClient) {
       }
     },
 
-    async cambiaPassword(password: string): Promise<void> {
+    async cambiaPassword(
+      password: string,
+      verifica?: { email: string; passwordAttuale: string },
+    ): Promise<void> {
+      if (verifica) {
+        const email = verifica.email.trim();
+        if (!email) {
+          throw Object.assign(new Error('Sessione non valida'), { code: 'session_expired' });
+        }
+        const check = await db.auth.signInWithPassword({
+          email,
+          password: verifica.passwordAttuale,
+        });
+        if (check.error) {
+          if (classifyAuthError(check.error) === 'credenziali') {
+            throw Object.assign(new Error('Password attuale non corretta'), {
+              code: 'invalid_current_password',
+            });
+          }
+          throw check.error;
+        }
+      }
       const res = await db.auth.updateUser({ password });
       if (res.error) throw res.error;
     },

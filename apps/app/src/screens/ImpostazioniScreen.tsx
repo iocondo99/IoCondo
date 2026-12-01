@@ -1,38 +1,40 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, usePathname, useRouter, type Href } from 'expo-router';
 import {
   CHIAVE_PREFERENZE,
   PREFERENZE_NOTIFICHE_DEFAULT,
   classifyPasswordError,
+  isEmailValida,
   normalizzaPreferenzeNotifiche,
   passwordFailureMessage,
-  isEmailValida,
   validaNomeCognome,
   validaTelefono,
+  validateCurrentPassword,
   validateNewPassword,
   validatePasswordConfirm,
+  validatePasswordDifferent,
   weakPasswordReasons,
-  type DettagliUnitaUtente,
   type PreferenzeNotifiche,
 } from '@iocondo/data';
 import { platformStorage } from '@iocondo/supabase-client/storage';
 import {
   Avatar,
-  Icon,
-  radii,
-  Badge,
   Breadcrumbs,
   Button,
   Card,
-  Checkbox,
   ConfirmDialog,
+  Icon,
   Input,
   ListRow,
   ListRows,
   PageHeader,
+  Switch,
   borderWidths,
   colors,
+  dataSizes,
+  feedbackSizes,
+  radii,
   space,
   textStyle,
   useBreakpoint,
@@ -43,6 +45,8 @@ import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useAuth } from '@/context/AuthContext';
 import { useProfilo } from '@/context/ProfiloContext';
 import { services } from '@/services';
+
+type SezioneImpostazioni = 'sicurezza' | 'password' | 'email' | 'elimina' | null;
 
 export function ImpostazioniScreen() {
   const appAttivo = useAppAttivo();
@@ -59,37 +63,9 @@ export function ImpostazioniScreen() {
 function ImpostazioniContenuto() {
   const router = useRouter();
   const toast = useToast();
-  const { signOut } = useAuth();
-  const { profilo, condominio, vista, riprova } = useProfilo();
+  const { user, signOut } = useAuth();
+  const { profilo, riprova } = useProfilo();
   const { breakpoint, isDesktop, isMobile } = useBreakpoint();
-  const mostraDatiAppartamento = vista === 'RESIDENTE';
-
-  // Stato Unità Immobiliare (Appartamento)
-  const [unitaUtente, setUnitaUtente] = useState<DettagliUnitaUtente | null>(null);
-
-  useEffect(() => {
-    let attivo = true;
-    if (!mostraDatiAppartamento || !profilo?.id || !condominio?.id) {
-      setUnitaUtente(null);
-      return undefined;
-    }
-
-    services.profilo
-      .caricaUnitaCondominio(profilo.id, condominio.id)
-      .then((unitaList) => {
-        if (!attivo) return;
-        setUnitaUtente(unitaList && unitaList.length > 0 ? (unitaList[0] ?? null) : null);
-      })
-      .catch(() => {
-        if (attivo) {
-          setUnitaUtente(null);
-        }
-      });
-
-    return () => {
-      attivo = false;
-    };
-  }, [mostraDatiAppartamento, profilo?.id, condominio?.id]);
 
   // Stato Anagrafica
   const [nome, setNome] = useState(profilo?.nome ?? '');
@@ -107,11 +83,16 @@ function ImpostazioniContenuto() {
   }, [profilo]);
 
   // Stato Password
+  const [passwordAttuale, setPasswordAttuale] = useState('');
   const [nuovaPassword, setNuovaPassword] = useState('');
   const [confermaPassword, setConfermaPassword] = useState('');
+  const [errorePasswordAttuale, setErrorePasswordAttuale] = useState<string | undefined>();
   const [errorePassword, setErrorePassword] = useState<string | undefined>();
   const [erroreConferma, setErroreConferma] = useState<string | undefined>();
   const [salvataggioPassword, setSalvataggioPassword] = useState(false);
+  const passwordAttualeRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const nuovaPasswordRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const confermaPasswordRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   // Stato Cambio email
   const [nuovaEmail, setNuovaEmail] = useState('');
@@ -161,7 +142,9 @@ function ImpostazioniContenuto() {
       await services.profilo.eliminaMioAccount();
     } catch (err) {
       setErroreEliminazione(
-        err instanceof Error && err.message ? err.message : 'Non è stato possibile eliminare l’account. Riprova più tardi.',
+        err instanceof Error && err.message
+          ? err.message
+          : 'Non è stato possibile eliminare l’account. Riprova più tardi.',
       );
       throw err;
     }
@@ -251,20 +234,50 @@ function ImpostazioniContenuto() {
     }
   };
 
-  // Cambio Password
+  // Cambio Password con verifica della password attuale
   const handleCambiaPassword = async () => {
-    const errP = validateNewPassword(nuovaPassword);
+    const errAttuale = validateCurrentPassword(passwordAttuale);
+    const errP =
+      validateNewPassword(nuovaPassword) ?? validatePasswordDifferent(passwordAttuale, nuovaPassword);
     const errC = validatePasswordConfirm(nuovaPassword, confermaPassword);
+    setErrorePasswordAttuale(errAttuale);
     setErrorePassword(errP);
     setErroreConferma(errC);
 
-    if (errP || errC) return;
+    if (errAttuale) {
+      passwordAttualeRef.current?.focus();
+      return;
+    }
+    if (errP) {
+      nuovaPasswordRef.current?.focus();
+      return;
+    }
+    if (errC) {
+      confermaPasswordRef.current?.focus();
+      return;
+    }
+
+    const emailUtente = (user?.email ?? profilo?.email ?? '').trim();
+    if (!emailUtente) {
+      toast.show({
+        tone: 'error',
+        message: 'Impossibile verificare l’account attuale. Riaccedi e riprova.',
+      });
+      return;
+    }
 
     setSalvataggioPassword(true);
     try {
-      await services.profilo.cambiaPassword(nuovaPassword);
+      await services.profilo.cambiaPassword(nuovaPassword, {
+        email: emailUtente,
+        passwordAttuale,
+      });
+      setPasswordAttuale('');
       setNuovaPassword('');
       setConfermaPassword('');
+      setErrorePasswordAttuale(undefined);
+      setErrorePassword(undefined);
+      setErroreConferma(undefined);
       toast.show({
         tone: 'success',
         message: 'Password aggiornata con successo.',
@@ -272,7 +285,13 @@ function ImpostazioniContenuto() {
     } catch (error) {
       const kind = classifyPasswordError(error);
       const msg = passwordFailureMessage(kind, weakPasswordReasons(error));
-      setErrorePassword(msg);
+      if (kind === 'password-attuale-errata') {
+        setErrorePasswordAttuale(msg);
+        passwordAttualeRef.current?.focus();
+      } else {
+        setErrorePassword(msg);
+        nuovaPasswordRef.current?.focus();
+      }
       toast.show({
         tone: 'error',
         message: msg,
@@ -323,298 +342,326 @@ function ImpostazioniContenuto() {
     }
   };
 
-  // Sottosezioni di Impostazioni: ?sezione=sicurezza | password | elimina
+  // Sottosezioni di Impostazioni: ?sezione=sicurezza | password | email | elimina
   const parametri = useLocalSearchParams<{ sezione?: string }>();
   const percorso = usePathname();
-  const sezione =
+  const sezione: SezioneImpostazioni =
     parametri.sezione === 'sicurezza' ||
     parametri.sezione === 'password' ||
     parametri.sezione === 'email' ||
     parametri.sezione === 'elimina'
       ? parametri.sezione
       : null;
-  const vaiA = (prossima: 'sicurezza' | 'password' | 'email' | 'elimina' | null) =>
+
+  const vaiA = (prossima: SezioneImpostazioni) =>
     router.push((prossima ? `${percorso}?sezione=${prossima}` : percorso) as Href);
 
   const breadcrumbs = [
     { label: 'Home', onPress: () => router.push('/') },
     sezione ? { label: 'Impostazioni', onPress: () => vaiA(null) } : { label: 'Impostazioni' },
-    ...(sezione === 'sicurezza' ? [{ label: "Sicurezza dell'account" }] : []),
-    ...(sezione === 'password' || sezione === 'email' || sezione === 'elimina'
-      ? [
-          { label: "Sicurezza dell'account", onPress: () => vaiA('sicurezza') },
-          {
-            label:
-              sezione === 'password'
-                ? 'Aggiorna password'
-                : sezione === 'email'
-                  ? 'Cambia email'
-                  : 'Elimina account',
-          },
-        ]
-      : []),
+    ...(sezione === 'sicurezza' ? [{ label: 'Accesso e sicurezza' }] : []),
+    ...(sezione === 'password'
+      ? [{ label: 'Cambia password' }]
+      : sezione === 'email'
+        ? [{ label: 'Cambia email' }]
+        : sezione === 'elimina'
+          ? [{ label: 'Elimina account' }]
+          : []),
   ];
+
+  const emailUtente = profilo?.email ?? 'Indirizzo email non disponibile';
 
   return (
     <View style={styles.pagina}>
-      <Breadcrumbs items={breadcrumbs} />
+      {sezione !== null ? <Breadcrumbs items={breadcrumbs} /> : null}
 
       {sezione === null ? (
         <>
-      <PageHeader
-        title="Impostazioni"
-        subtitle="Gestisci le informazioni del tuo profilo, la sicurezza dell'account e le preferenze delle notifiche."
-      />
+          <PageHeader
+            title="Impostazioni"
+            subtitle="Gestisci il profilo, le credenziali di accesso e le notifiche."
+          />
 
-      <View style={[styles.contenitore, isDesktop && styles.contenitoreDesktop]}>
-        {/* Colonna Sinistra: Profilo Personale */}
-        <View style={styles.colonnaImpostazioni}>
-          <Card title="Profilo personale" style={isDesktop ? styles.cardProfiloDesktop : undefined}>
-            <View style={[styles.sezioneDati, isDesktop && styles.sezioneDatiDesktop]}>
-              <View
-                style={[
-                  styles.rigaIntestazioneProfilo,
-                  isMobile && styles.rigaIntestazioneProfiloMobile,
-                ]}
-              >
-                <Avatar
-                  size="lg"
-                  name={profilo?.nome || profilo?.email || 'Utente'}
-                  accessibilityLabel="Foto profilo o iniziali"
-                />
-                <View style={styles.infoProfilo}>
-                  <View style={styles.rigaNomeBadge}>
-                    <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
-                      {profilo?.nome || 'Nominativo non inserito'}
-                    </Text>
-                  </View>
-                  <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
-                    {profilo?.email ?? 'Indirizzo email non disponibile'}
-                  </Text>
-                </View>
-              </View>
-
-              {/* Riquadro Dati dell'Immobile / Appartamento (solo per vista Residente) */}
-              {mostraDatiAppartamento ? (
-              <View style={styles.bloccoAppartamento}>
-                <View style={[styles.rigaIntestazioneAppartamento, isMobile && styles.rigaIntestazioneAppartamentoMobile]}>
-                  <View style={styles.rigaIntestazioneAppartamentoTop}>
-                    <View style={styles.iconaContenitoreAppartamento}>
-                      <Icon name="home" size="card" color={colors.brand.navy} />
-                    </View>
-                    <View style={styles.titoloAppartamentoBox}>
-                      <Text style={[textStyle('body', breakpoint), styles.titoloSezioneAppartamento]}>
-                        Dati dell'appartamento
+          <View style={[styles.contenitore, isDesktop && styles.contenitoreDesktop]}>
+            {/* Colonna Sinistra: Profilo personale */}
+            <View style={styles.colonnaImpostazioni}>
+              <Card title="Profilo personale" style={isDesktop ? styles.cardTopDesktop : undefined}>
+                <View style={[styles.sezioneDati, isDesktop && styles.sezioneDatiDesktop]}>
+                  <View style={styles.rigaIntestazioneProfilo}>
+                    <Avatar
+                      size="lg"
+                      name={profilo?.nome || profilo?.email || 'Utente'}
+                      imageUri={profilo?.avatarUrl ?? undefined}
+                      accessibilityLabel="Foto profilo o iniziali"
+                    />
+                    <View style={styles.infoProfilo}>
+                      <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
+                        {profilo?.nome || 'Nominativo non inserito'}
                       </Text>
-                      <Text style={[textStyle('secondary', breakpoint), styles.sottotitoloSezioneAppartamento]}>
-                        Unità di riferimento per {condominio?.nome ?? 'il condominio'}
+                      <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                        Le tue informazioni personali
                       </Text>
                     </View>
                   </View>
-                  {unitaUtente ? (
-                    <View style={styles.badgeAppartamentoContenitore}>
-                      <Badge
-                        status="personale"
-                        label={
-                          unitaUtente.tipoPossesso === 'INQUILINO'
-                            ? 'Inquilino'
-                            : `Proprietario${unitaUtente.quotaPossesso && unitaUtente.quotaPossesso < 100 ? ` (${unitaUtente.quotaPossesso}%)` : ''}`
-                        }
+
+                  <View style={[styles.formCampi, isDesktop && styles.formCampiProfiloDesktop]}>
+                    <Input
+                      label="Nome e cognome"
+                      placeholder="es. Mario Rossi"
+                      value={nome}
+                      onChangeText={(val) => {
+                        setNome(val);
+                        if (erroreNome) setErroreNome(undefined);
+                      }}
+                      error={erroreNome}
+                      autoCapitalize="words"
+                      autoComplete="name"
+                      disabled={salvataggioAnagrafica}
+                    />
+
+                    <Input
+                      label="Recapito telefonico"
+                      placeholder="+39 06 1234567 o 333 1234567"
+                      helperText="Utilizzato per comunicazioni di servizio o urgenze."
+                      value={telefono}
+                      onChangeText={(val) => {
+                        setTelefono(val);
+                        if (erroreTelefono) setErroreTelefono(undefined);
+                      }}
+                      error={erroreTelefono}
+                      keyboardType="phone-pad"
+                      autoComplete="tel"
+                      disabled={salvataggioAnagrafica}
+                    />
+
+                    <View style={[styles.bloccoAzioneForm, isDesktop && styles.bloccoAzioneProfiloDesktop]}>
+                      <Button
+                        variant="primary"
+                        label="Salva modifiche"
+                        icon="check"
+                        onPress={handleSalvaAnagrafica}
+                        loading={salvataggioAnagrafica}
                       />
                     </View>
-                  ) : null}
+                  </View>
                 </View>
+              </Card>
+            </View>
 
-                {unitaUtente ? (
-                  <View style={[styles.grigliaDatiAppartamento, isMobile && styles.grigliaDatiAppartamentoMobile]}>
-                    <View style={styles.tesseraDatoAppartamento}>
-                      <Text style={[textStyle('secondary', breakpoint), styles.etichettaDatoAppartamento]}>
-                        Edificio / Palazzina
-                      </Text>
-                      <Text style={[textStyle('body', breakpoint), styles.valoreDatoAppartamento]}>
-                        {unitaUtente.palazzo}
-                        {unitaUtente.scala ? ` • ${unitaUtente.scala}` : ''}
-                      </Text>
+            {/* Colonna Destra: Accesso e sicurezza */}
+            <View style={styles.colonnaImpostazioni}>
+              <Card title="Accesso e sicurezza" style={isDesktop ? styles.cardTopDesktop : undefined}>
+                <View style={styles.listaSicurezza}>
+                  <View style={styles.rigaSicurezza}>
+                    <View aria-hidden style={styles.tileSicurezza}>
+                      <Icon name="mail" size="action" color={colors.tile.blue.foreground} />
                     </View>
-
-                    <View style={styles.tesseraDatoAppartamento}>
-                      <Text style={[textStyle('secondary', breakpoint), styles.etichettaDatoAppartamento]}>
-                        Interno e Piano
-                      </Text>
-                      <Text style={[textStyle('body', breakpoint), styles.valoreDatoAppartamento]}>
-                        Int. {unitaUtente.interno}
-                        {unitaUtente.piano !== undefined && unitaUtente.piano !== null
-                          ? ` • Piano ${unitaUtente.piano}`
-                          : ''}
-                      </Text>
-                    </View>
-
-                    <View style={styles.tesseraDatoAppartamento}>
-                      <Text style={[textStyle('secondary', breakpoint), styles.etichettaDatoAppartamento]}>
-                        Quota millesimale
-                      </Text>
-                      <Text style={[textStyle('body', breakpoint), styles.valoreDatoAppartamentoMillesimi]}>
-                        {(unitaUtente.millesimi ?? 0).toFixed(3).replace('.', ',')} ‰
+                    <View style={styles.contenutoSicurezza}>
+                      <View style={styles.intestazioneVoceSicurezza}>
+                        <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
+                          Email di accesso
+                        </Text>
+                        <Text selectable style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                          {emailUtente}
+                        </Text>
+                      </View>
+                      <View style={styles.azioneSicurezza}>
+                        <Button
+                          variant="secondary"
+                          label="Cambia email"
+                          onPress={() => vaiA('email')}
+                        />
+                      </View>
+                      <Text style={[textStyle('secondary', breakpoint), styles.testoMuted]}>
+                        La nuova email dovrà essere verificata.
                       </Text>
                     </View>
                   </View>
-                ) : (
-                  <Text style={[textStyle('secondary', breakpoint), styles.sottotitoloSezioneAppartamento]}>
-                    Nessuna unità immobiliare associata al tuo account in questo condominio.
-                  </Text>
-                )}
-              </View>
-              ) : null}
 
-              <View style={[styles.formCampi, isDesktop && styles.formCampiProfiloDesktop]}>
-                <Input
-                  label="Nome e cognome"
-                  placeholder="es. Mario Rossi"
-                  value={nome}
-                  onChangeText={(val) => {
-                    setNome(val);
-                    if (erroreNome) setErroreNome(undefined);
-                  }}
-                  error={erroreNome}
-                  autoCapitalize="words"
-                  autoComplete="name"
-                  disabled={salvataggioAnagrafica}
-                />
+                  <View style={styles.divisore} />
 
-                <Input
-                  label="Recapito telefonico"
-                  placeholder="+39 06 1234567 o 333 1234567"
-                  helperText="Utilizzato dall'amministrazione per comunicazioni di servizio o urgenze."
-                  value={telefono}
-                  onChangeText={(val) => {
-                    setTelefono(val);
-                    if (erroreTelefono) setErroreTelefono(undefined);
-                  }}
-                  error={erroreTelefono}
-                  keyboardType="phone-pad"
-                  autoComplete="tel"
-                  disabled={salvataggioAnagrafica}
-                />
+                  <View style={styles.rigaSicurezza}>
+                    <View aria-hidden style={styles.tileSicurezza}>
+                      <Icon name="lock" size="action" color={colors.tile.blue.foreground} />
+                    </View>
+                    <View style={styles.contenutoSicurezza}>
+                      <View style={styles.intestazioneVoceSicurezza}>
+                        <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
+                          Password
+                        </Text>
+                        <Text
+                          accessibilityLabel="Password impostata"
+                          style={[textStyle('body', breakpoint), styles.puntiPassword]}
+                        >
+                          ••••••••••
+                        </Text>
+                      </View>
+                      <View style={styles.azioneSicurezza}>
+                        <Button
+                          variant="secondary"
+                          label="Cambia password"
+                          onPress={() => vaiA('password')}
+                        />
+                      </View>
+                      <Text style={[textStyle('secondary', breakpoint), styles.testoMuted]}>
+                        Per modificarla ti chiederemo la password attuale.
+                      </Text>
+                    </View>
+                  </View>
 
-                <Input
-                  label="Indirizzo email"
-                  value={profilo?.email ?? ''}
-                  helperText="Per cambiarlo vai in Sicurezza dell'account → Cambia email."
-                  disabled
-                />
-
-                <View style={[styles.bloccoAzioneForm, isDesktop && styles.bloccoAzioneProfiloDesktop]}>
-                  <Button
-                    variant="primary"
-                    label="Salva modifiche"
-                    icon="check"
-                    onPress={handleSalvaAnagrafica}
-                    loading={salvataggioAnagrafica}
-                  />
+                  {statoEliminazione === 'OK' ? (
+                    <>
+                      <View style={styles.divisore} />
+                      <View style={styles.rigaSicurezza}>
+                        <View aria-hidden style={[styles.tileSicurezza, styles.tileErrore]}>
+                          <Icon
+                            name="trash-2"
+                            size="action"
+                            color={colors.semantic.error.foreground}
+                          />
+                        </View>
+                        <View style={styles.contenutoSicurezza}>
+                          <View style={styles.intestazioneVoceSicurezza}>
+                            <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
+                              Elimina account
+                            </Text>
+                            <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                              Cancella il tuo accesso e i tuoi dati personali.
+                            </Text>
+                          </View>
+                          <View style={styles.azioneSicurezza}>
+                            <Button
+                              variant="secondary"
+                              label="Elimina account"
+                              onPress={() => vaiA('elimina')}
+                            />
+                          </View>
+                        </View>
+                      </View>
+                    </>
+                  ) : null}
                 </View>
-              </View>
+              </Card>
             </View>
-          </Card>
-        </View>
+          </View>
 
-        {/* Colonna Destra: Sicurezza dell'Account & Preferenze Notifiche */}
-        <View style={styles.colonnaImpostazioni}>
-          {/* Sicurezza Account: si apre in una sezione dedicata */}
-          <Card title="Sicurezza dell'account">
-            <View style={styles.sezioneDati}>
-              <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
-                {statoEliminazione === 'OK'
-                  ? 'Aggiorna la password o l’email di accesso, oppure elimina il tuo account.'
-                  : 'Aggiorna la password o l’email con cui accedi alla piattaforma.'}
-              </Text>
-              <View style={styles.bloccoAzioneForm}>
-                <Button
-                  variant="secondary"
-                  label="Apri"
-                  icon="chevron-right"
-                  iconPosition="end"
-                  onPress={() => vaiA('sicurezza')}
-                />
-              </View>
-            </View>
-          </Card>
-
-          {/* Preferenze Notifiche */}
-          <Card title="Preferenze notifiche" style={isDesktop ? styles.cardPreferenzeDesktop : undefined}>
-            <View style={[styles.sezioneDati, isDesktop && styles.sezioneDatiDesktop]}>
-              <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
-                Personalizza le comunicazioni e gli avvisi che desideri ricevere su questo dispositivo.
-              </Text>
-
+          {/* Preferenze notifiche a tutta larghezza */}
+          <Card title="Preferenze notifiche">
+            <View style={styles.sezionePreferenze}>
               {caricatePreferenze ? (
-                <View style={styles.bloccoCheckboxes}>
-                  <Checkbox
-                    label="Notifiche email"
-                    helperText="Ricevi convocazioni, comunicazioni ufficiali e resoconti per posta elettronica."
-                    checked={notifiche.email}
-                    onChange={(val) => aggiornaNotifica('email', val)}
-                  />
+                <View style={styles.listaPreferenze}>
+                  <View style={styles.rigaPreferenza}>
+                    <View style={styles.testoPreferenza}>
+                      <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
+                        Notifiche email
+                      </Text>
+                      <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                        Ricevi convocazioni e comunicazioni ufficiali.
+                      </Text>
+                    </View>
+                    <View style={styles.controlloPreferenza}>
+                      <Switch
+                        checked={notifiche.email}
+                        onChange={(val) => aggiornaNotifica('email', val)}
+                        accessibilityLabel="Notifiche email"
+                        accessibilityHint="Ricevi convocazioni e comunicazioni ufficiali."
+                      />
+                    </View>
+                  </View>
 
-                  <Checkbox
-                    label="Avvisi bacheca e messaggi"
-                    helperText="Mostra avvisi visivi quando viene pubblicato un nuovo post o messaggio."
-                    checked={notifiche.bacheca}
-                    onChange={(val) => aggiornaNotifica('bacheca', val)}
-                  />
+                  <View style={[styles.rigaPreferenza, styles.rigaPreferenzaSeparata]}>
+                    <View style={styles.testoPreferenza}>
+                      <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
+                        Avvisi bacheca e messaggi
+                      </Text>
+                      <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                        Ricevi un avviso per nuovi post e messaggi.
+                      </Text>
+                    </View>
+                    <View style={styles.controlloPreferenza}>
+                      <Switch
+                        checked={notifiche.bacheca}
+                        onChange={(val) => aggiornaNotifica('bacheca', val)}
+                        accessibilityLabel="Avvisi bacheca e messaggi"
+                        accessibilityHint="Ricevi un avviso per nuovi post e messaggi."
+                      />
+                    </View>
+                  </View>
 
-                  <Checkbox
-                    label="Promemoria scadenze rate"
-                    helperText="Ricevi un promemoria di avviso prima della data di scadenza dei pagamenti."
-                    checked={notifiche.scadenzeRate}
-                    onChange={(val) => aggiornaNotifica('scadenzeRate', val)}
-                  />
+                  <View style={[styles.rigaPreferenza, styles.rigaPreferenzaSeparata]}>
+                    <View style={styles.testoPreferenza}>
+                      <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
+                        Promemoria scadenze rate
+                      </Text>
+                      <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                        Ricevi un promemoria prima delle scadenze.
+                      </Text>
+                    </View>
+                    <View style={styles.controlloPreferenza}>
+                      <Switch
+                        checked={notifiche.scadenzeRate}
+                        onChange={(val) => aggiornaNotifica('scadenzeRate', val)}
+                        accessibilityLabel="Promemoria scadenze rate"
+                        accessibilityHint="Ricevi un promemoria prima delle scadenze."
+                      />
+                    </View>
+                  </View>
                 </View>
               ) : null}
 
-              {/* Nota informativa a piè di scheda per bilanciare armonicamente il fondo con Salva modifiche */}
-              <View style={[styles.notaSalvataggioPreferenze, isDesktop && styles.notaSalvataggioPreferenzeDesktop]}>
+              <View style={styles.notaSalvataggioPreferenze}>
                 <Icon name="check" size="action" color={colors.action.default} />
                 <Text style={[textStyle('secondary', breakpoint), styles.testoNotaPreferenze]}>
-                  Le preferenze di notifica vengono salvate automaticamente su questo dispositivo.
+                  Le preferenze vengono salvate automaticamente su questo dispositivo.
                 </Text>
               </View>
             </View>
           </Card>
-        </View>
-      </View>
 
-      {/* Sessione a tutta larghezza */}
-      <Card title="Sessione">
-        <View style={[styles.rigaSessione, isDesktop && styles.rigaSessioneDesktop]}>
-          <View style={styles.infoSessione}>
-            <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
-              Termina la sessione di lavoro attiva su questo dispositivo. Dovrai inserire nuovamente indirizzo email e password per accedere ai servizi del condominio.
-            </Text>
-          </View>
+          {/* Sessione a tutta larghezza */}
+          <Card>
+            <View style={[styles.rigaSessione, !isMobile && styles.rigaSessioneOrizzontale]}>
+              <View style={styles.infoSessione}>
+                <Text
+                  accessibilityRole="header"
+                  aria-level={2}
+                  style={[textStyle('h3', breakpoint), styles.titoloSessione]}
+                >
+                  Sessione
+                </Text>
+                <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                  Disconnettiti da questo dispositivo.
+                </Text>
+              </View>
 
-          <View style={styles.bloccoAzioneSessione}>
-            <Button
-              variant="destructive"
-              label="Esci dall'account"
-              icon="log-out"
-              onPress={() => setDialogDisconnessione(true)}
-            />
-          </View>
-        </View>
-      </Card>
+              <View style={styles.bloccoAzioneSessione}>
+                <Button
+                  variant="destructive"
+                  label="Esci dall'account"
+                  icon="log-out"
+                  fullWidth={isMobile}
+                  onPress={() => setDialogDisconnessione(true)}
+                />
+              </View>
+            </View>
+          </Card>
         </>
       ) : null}
 
       {sezione === 'sicurezza' ? (
         <>
-          <PageHeader title="Sicurezza dell'account" subtitle="Scegli cosa vuoi gestire." />
+          <PageHeader
+            title="Accesso e sicurezza"
+            subtitle="Scegli cosa vuoi gestire."
+            onBack={() => vaiA(null)}
+          />
           <View style={styles.sottoPagina}>
             <Card>
-              <ListRows label="Opzioni di sicurezza dell'account">
+              <ListRows label="Opzioni di accesso e sicurezza">
                 <ListRow
                   icon="lock"
                   tile="blue"
-                  title="Aggiorna password"
+                  title="Cambia password"
                   description="Cambia la password con cui accedi all’app."
                   onPress={() => vaiA('password')}
                 />
@@ -642,63 +689,94 @@ function ImpostazioniContenuto() {
 
       {sezione === 'password' ? (
         <>
-          <PageHeader title="Aggiorna password" subtitle="Scegli una nuova password per accedere alla piattaforma." />
+          <PageHeader
+            title="Cambia password"
+            subtitle="Inserisci la password attuale e scegli una nuova password per accedere alla piattaforma."
+            onBack={() => vaiA(null)}
+          />
           <View style={styles.sottoPagina}>
-          <Card title="Nuova password">
-            <View style={styles.sezioneDati}>
-              <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
-                Aggiorna la password con cui accedi alla piattaforma. Scegli una password robusta di almeno 8 caratteri.
-              </Text>
+            <Card title="Nuova password">
+              <View style={styles.sezioneDati}>
+                <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
+                  Per modificare la password inserisci quella attuale e scegli una nuova password robusta di almeno 8 caratteri.
+                </Text>
 
-              <View style={styles.formCampi}>
-                <Input
-                  label="Nuova password"
-                  placeholder="Almeno 8 caratteri"
-                  variant="password"
-                  value={nuovaPassword}
-                  onChangeText={(val) => {
-                    setNuovaPassword(val);
-                    if (errorePassword) setErrorePassword(undefined);
-                  }}
-                  error={errorePassword}
-                  autoComplete="new-password"
-                  disabled={salvataggioPassword}
-                />
-
-                <Input
-                  label="Conferma nuova password"
-                  placeholder="Ripeti la password scelta"
-                  variant="password"
-                  value={confermaPassword}
-                  onChangeText={(val) => {
-                    setConfermaPassword(val);
-                    if (erroreConferma) setErroreConferma(undefined);
-                  }}
-                  error={erroreConferma}
-                  autoComplete="new-password"
-                  disabled={salvataggioPassword}
-                />
-
-                <View style={styles.bloccoAzioneForm}>
-                  <Button
-                    variant="secondary"
-                    label="Aggiorna password"
-                    icon="lock"
-                    onPress={handleCambiaPassword}
-                    loading={salvataggioPassword}
-                    disabled={!nuovaPassword || !confermaPassword}
+                <View style={styles.formCampi}>
+                  <Input
+                    label="Password attuale"
+                    placeholder="Inserisci la password attuale"
+                    variant="password"
+                    value={passwordAttuale}
+                    onChangeText={(val) => {
+                      setPasswordAttuale(val);
+                      if (errorePasswordAttuale) setErrorePasswordAttuale(undefined);
+                    }}
+                    error={errorePasswordAttuale}
+                    inputRef={passwordAttualeRef}
+                    autoComplete="current-password"
+                    returnKeyType="next"
+                    onSubmitEditing={() => nuovaPasswordRef.current?.focus()}
+                    disabled={salvataggioPassword}
                   />
+
+                  <Input
+                    label="Nuova password"
+                    placeholder="Almeno 8 caratteri"
+                    variant="password"
+                    value={nuovaPassword}
+                    onChangeText={(val) => {
+                      setNuovaPassword(val);
+                      if (errorePassword) setErrorePassword(undefined);
+                    }}
+                    error={errorePassword}
+                    inputRef={nuovaPasswordRef}
+                    autoComplete="new-password"
+                    returnKeyType="next"
+                    onSubmitEditing={() => confermaPasswordRef.current?.focus()}
+                    disabled={salvataggioPassword}
+                  />
+
+                  <Input
+                    label="Conferma nuova password"
+                    placeholder="Ripeti la nuova password scelta"
+                    variant="password"
+                    value={confermaPassword}
+                    onChangeText={(val) => {
+                      setConfermaPassword(val);
+                      if (erroreConferma) setErroreConferma(undefined);
+                    }}
+                    error={erroreConferma}
+                    inputRef={confermaPasswordRef}
+                    autoComplete="new-password"
+                    returnKeyType="go"
+                    onSubmitEditing={() => void handleCambiaPassword()}
+                    disabled={salvataggioPassword}
+                  />
+
+                  <View style={styles.bloccoAzioneForm}>
+                    <Button
+                      variant="primary"
+                      label="Aggiorna password"
+                      icon="lock"
+                      onPress={handleCambiaPassword}
+                      loading={salvataggioPassword}
+                      disabled={!passwordAttuale || !nuovaPassword || !confermaPassword}
+                    />
+                  </View>
                 </View>
               </View>
-            </View>
-          </Card>
+            </Card>
           </View>
         </>
       ) : null}
 
       {sezione === 'email' ? (
         <>
-          <PageHeader title="Cambia email" subtitle="Scegli il nuovo indirizzo con cui accedere alla piattaforma." />
+          <PageHeader
+            title="Cambia email"
+            subtitle="Scegli il nuovo indirizzo con cui accedere alla piattaforma."
+            onBack={() => vaiA(null)}
+          />
           <View style={styles.sottoPagina}>
             <Card title="Nuovo indirizzo email">
               <View style={styles.sezioneDati}>
@@ -730,7 +808,7 @@ function ImpostazioniContenuto() {
                   />
                   <View style={styles.bloccoAzioneForm}>
                     <Button
-                      variant="secondary"
+                      variant="primary"
                       label="Cambia email"
                       icon="mail"
                       onPress={handleCambiaEmail}
@@ -747,23 +825,27 @@ function ImpostazioniContenuto() {
 
       {sezione === 'elimina' ? (
         <>
-          <PageHeader title="Elimina account" subtitle="Cancella in modo definitivo il tuo accesso all’app." />
+          <PageHeader
+            title="Elimina account"
+            subtitle="Cancella in modo definitivo il tuo accesso all’app."
+            onBack={() => vaiA(null)}
+          />
           <View style={styles.sottoPagina}>
             {statoEliminazione === 'OK' ? (
-        <Card title="Elimina il mio account">
-          <View style={[styles.rigaSessione, isDesktop && styles.rigaSessioneDesktop]}>
-            <View style={styles.infoSessione}>
-              <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
-                Cancella il tuo accesso e i tuoi dati personali dall’app. I dati del condominio (contabilità, rate,
-                segnalazioni, assemblee e storico della tua unità) restano all’amministratore, come previsto dalla legge.
-                L’operazione non si può annullare.
-              </Text>
-            </View>
-            <View style={styles.bloccoAzioneSessione}>
-              <Button variant="destructive" label="Elimina account" icon="trash-2" onPress={apriEliminazione} />
-            </View>
-          </View>
-        </Card>
+              <Card title="Elimina il mio account">
+                <View style={[styles.rigaSessione, isDesktop && styles.rigaSessioneOrizzontale]}>
+                  <View style={styles.infoSessione}>
+                    <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
+                      Cancella il tuo accesso e i tuoi dati personali dall’app. I dati del condominio (contabilità, rate,
+                      segnalazioni, assemblee e storico della tua unità) restano all’amministratore, come previsto dalla legge.
+                      L’operazione non si può annullare.
+                    </Text>
+                  </View>
+                  <View style={styles.bloccoAzioneSessione}>
+                    <Button variant="destructive" label="Elimina account" icon="trash-2" onPress={apriEliminazione} />
+                  </View>
+                </View>
+              </Card>
             ) : statoEliminazioneCaricato ? (
               <Card>
                 <Text style={[textStyle('body', breakpoint), styles.descrizioneSezione]}>
@@ -817,8 +899,11 @@ function ImpostazioniContenuto() {
 }
 
 const styles = StyleSheet.create({
-  // Sottosezioni di Impostazioni: larghezza contenuta, piu' leggibile su desktop.
-  sottoPagina: { width: '100%', maxWidth: 720, gap: space[6] },
+  sottoPagina: {
+    width: '100%',
+    maxWidth: feedbackSizes.modalMaxWidth,
+    gap: space[6],
+  },
   pagina: {
     alignSelf: 'stretch',
     gap: space[6],
@@ -833,12 +918,10 @@ const styles = StyleSheet.create({
   },
   colonnaImpostazioni: {
     flex: 1,
+    minWidth: 0,
     gap: space[6],
   },
-  cardProfiloDesktop: {
-    flex: 1,
-  },
-  cardPreferenzeDesktop: {
+  cardTopDesktop: {
     flex: 1,
   },
   sezioneDati: {
@@ -855,19 +938,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: space[4],
   },
-  rigaIntestazioneProfiloMobile: {
-    flexDirection: 'column',
-    alignItems: 'flex-start',
-  },
   infoProfilo: {
     flex: 1,
+    minWidth: 0,
     gap: space[1],
-  },
-  rigaNomeBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[2],
-    flexWrap: 'wrap',
   },
   testoPrimario: {
     color: colors.text.primary,
@@ -875,89 +949,8 @@ const styles = StyleSheet.create({
   testoSecondario: {
     color: colors.text.secondary,
   },
-  ruoliRiga: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[2],
-    marginTop: space[1],
-    flexWrap: 'wrap',
-  },
-  bloccoAppartamento: {
-    backgroundColor: colors.background,
-    borderWidth: borderWidths.thin,
-    borderColor: colors.border,
-    borderRadius: radii.card,
-    padding: space[4],
-    gap: space[3],
-  },
-  rigaIntestazioneAppartamento: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space[3],
-  },
-  rigaIntestazioneAppartamentoMobile: {
-    flexDirection: 'column',
-    alignItems: 'flex-start',
-    gap: space[2],
-  },
-  rigaIntestazioneAppartamentoTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[3],
-    flex: 1,
-  },
-  badgeAppartamentoContenitore: {
-    flexShrink: 0,
-  },
-  iconaContenitoreAppartamento: {
-    width: 36,
-    height: 36,
-    borderRadius: radii.control,
-    backgroundColor: colors.tile.navy.background,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  titoloAppartamentoBox: {
-    flex: 1,
-    gap: 2,
-  },
-  titoloSezioneAppartamento: {
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  sottotitoloSezioneAppartamento: {
+  testoMuted: {
     color: colors.text.muted,
-  },
-  grigliaDatiAppartamento: {
-    flexDirection: 'row',
-    gap: space[3],
-    paddingTop: space[1],
-  },
-  grigliaDatiAppartamentoMobile: {
-    flexDirection: 'column',
-    gap: space[2],
-  },
-  tesseraDatoAppartamento: {
-    flex: 1,
-    backgroundColor: colors.surface,
-    borderWidth: borderWidths.thin,
-    borderColor: colors.border,
-    borderRadius: radii.control,
-    paddingVertical: space[2],
-    paddingHorizontal: space[3],
-    gap: space[1],
-  },
-  etichettaDatoAppartamento: {
-    color: colors.text.muted,
-  },
-  valoreDatoAppartamento: {
-    fontWeight: '600',
-    color: colors.text.primary,
-  },
-  valoreDatoAppartamentoMillesimi: {
-    fontWeight: '700',
-    color: colors.brand.navy,
   },
   formCampi: {
     gap: space[4],
@@ -972,20 +965,80 @@ const styles = StyleSheet.create({
   },
   bloccoAzioneProfiloDesktop: {
     marginTop: 'auto',
-    paddingTop: space[4],
+    paddingTop: space[2],
   },
-  bloccoCheckboxes: {
+  listaSicurezza: {
     gap: space[4],
+  },
+  rigaSicurezza: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: space[3],
+  },
+  tileSicurezza: {
+    width: dataSizes.listTile,
+    height: dataSizes.listTile,
+    borderRadius: radii.control,
+    backgroundColor: colors.tile.blue.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  tileErrore: {
+    backgroundColor: colors.semantic.error.background,
+  },
+  contenutoSicurezza: {
+    flex: 1,
+    minWidth: 0,
+    gap: space[2],
+  },
+  intestazioneVoceSicurezza: {
+    gap: space[1],
+  },
+  azioneSicurezza: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingTop: space[1],
+  },
+  puntiPassword: {
+    color: colors.text.primary,
+    letterSpacing: space[1],
+  },
+  divisore: {
+    height: borderWidths.thin,
+    backgroundColor: colors.border,
+  },
+  sezionePreferenze: {
+    gap: 0,
+  },
+  listaPreferenze: {
+    alignSelf: 'stretch',
+  },
+  rigaPreferenza: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space[4],
+    paddingVertical: space[3],
+  },
+  rigaPreferenzaSeparata: {
+    borderTopWidth: borderWidths.thin,
+    borderTopColor: colors.border,
+  },
+  testoPreferenza: {
+    flex: 1,
+    minWidth: 0,
+    gap: space[1],
+  },
+  controlloPreferenza: {
+    flexShrink: 0,
   },
   notaSalvataggioPreferenze: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space[2],
-    paddingTop: space[3],
-  },
-  notaSalvataggioPreferenzeDesktop: {
-    marginTop: 'auto',
     paddingTop: space[4],
+    marginTop: space[1],
     borderTopWidth: borderWidths.thin,
     borderTopColor: colors.border,
   },
@@ -997,7 +1050,7 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
     gap: space[4],
   },
-  rigaSessioneDesktop: {
+  rigaSessioneOrizzontale: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -1005,6 +1058,11 @@ const styles = StyleSheet.create({
   },
   infoSessione: {
     flex: 1,
+    minWidth: 0,
+    gap: space[1],
+  },
+  titoloSessione: {
+    color: colors.brand.navy,
   },
   bloccoAzioneSessione: {
     flexShrink: 0,

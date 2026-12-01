@@ -17,15 +17,26 @@ interface MockUtente {
 function creaMockDb(initialUtente: MockUtente) {
   let utente = { ...initialUtente };
   let passwordAggiornata: string | null = null;
+  let passwordCorrente = 'VecchiaPassword123!';
 
   const mockDb = {
     auth: {
+      async signInWithPassword(creds: { email: string; password: string }) {
+        if (creds.email !== utente.email || creds.password !== passwordCorrente) {
+          return {
+            data: { user: null, session: null },
+            error: { name: 'AuthApiError', status: 400, code: 'invalid_credentials', message: 'Invalid login credentials' },
+          };
+        }
+        return { data: { user: { id: utente.id, email: utente.email }, session: {} }, error: null };
+      },
       async updateUser(attrs: { password?: string }) {
         if (attrs.password === 'trigger_error') {
           return { data: { user: null }, error: new Error('Auth error') };
         }
         if (attrs.password) {
           passwordAggiornata = attrs.password;
+          passwordCorrente = attrs.password;
         }
         return { data: { user: { id: utente.id } }, error: null };
       },
@@ -174,7 +185,7 @@ describe('profiloService', () => {
     assert.equal(mockDb.getUtente().telefono, null);
   });
 
-  it('cambiaPassword: chiama updateUser con successo o rilancia errore', async () => {
+  it('cambiaPassword: verifica la password attuale e chiama updateUser', async () => {
     const mockDb = creaMockDb({
       id: USER_ID,
       email: 'mario.rossi@test.it',
@@ -185,11 +196,28 @@ describe('profiloService', () => {
     });
     const service = createProfiloService(mockDb);
 
-    await service.cambiaPassword('NuovaPassword123!');
+    await assert.rejects(
+      async () =>
+        service.cambiaPassword('NuovaPassword123!', {
+          email: 'mario.rossi@test.it',
+          passwordAttuale: 'PasswordSbagliata',
+        }),
+      (err: { code?: string }) => err.code === 'invalid_current_password',
+    );
+    assert.equal(mockDb.getPasswordAggiornata(), null);
+
+    await service.cambiaPassword('NuovaPassword123!', {
+      email: 'mario.rossi@test.it',
+      passwordAttuale: 'VecchiaPassword123!',
+    });
     assert.equal(mockDb.getPasswordAggiornata(), 'NuovaPassword123!');
 
     await assert.rejects(
-      async () => service.cambiaPassword('trigger_error'),
+      async () =>
+        service.cambiaPassword('trigger_error', {
+          email: 'mario.rossi@test.it',
+          passwordAttuale: 'NuovaPassword123!',
+        }),
       /Auth error/,
     );
   });

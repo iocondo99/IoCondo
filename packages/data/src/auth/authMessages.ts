@@ -137,10 +137,21 @@ export function readPasswordLink(
   return { tokenHash, type: LINK_TYPE_OF_MODE[mode] };
 }
 
+export function validateCurrentPassword(value: string): string | undefined {
+  return value === '' ? 'Inserisci la password attuale.' : undefined;
+}
+
 export function validateNewPassword(value: string): string | undefined {
   if (value === '') return 'Scegli una password.';
   if (value.length < PASSWORD_MIN_LENGTH) {
     return `La password è troppo corta: servono almeno ${PASSWORD_MIN_LENGTH} caratteri.`;
+  }
+  return undefined;
+}
+
+export function validatePasswordDifferent(currentPassword: string, newPassword: string): string | undefined {
+  if (currentPassword !== '' && newPassword !== '' && currentPassword === newPassword) {
+    return 'La nuova password deve essere diversa da quella che usavi prima.';
   }
   return undefined;
 }
@@ -154,6 +165,7 @@ export function validatePasswordConfirm(password: string, confirm: string): stri
 export const LINK_EXPIRED_MESSAGE = 'Il link è scaduto o è già stato usato.';
 
 export type PasswordFailureKind =
+  | 'password-attuale-errata'
   | 'debole'
   | 'uguale'
   | 'sessione-scaduta'
@@ -162,12 +174,13 @@ export type PasswordFailureKind =
   | 'server'
   | 'sconosciuto';
 
-/** Riconosce l'esito negativo di `updateUser({ password })`. */
+/** Riconosce l'esito negativo di `updateUser({ password })` e della verifica password attuale. */
 export function classifyPasswordError(error: unknown): PasswordFailureKind {
   const e = (typeof error === 'object' && error !== null ? error : {}) as ErrorLike;
   const code = typeof e.code === 'string' ? e.code : '';
   const status = typeof e.status === 'number' ? e.status : undefined;
   const name = typeof e.name === 'string' ? e.name : '';
+  if (code === 'invalid_current_password') return 'password-attuale-errata';
   if (code === 'weak_password' || name === 'AuthWeakPasswordError') return 'debole';
   if (code === 'same_password') return 'uguale';
   if (
@@ -192,6 +205,8 @@ export function weakPasswordReasons(error: unknown): string[] {
 
 export function passwordFailureMessage(kind: PasswordFailureKind, reasons: readonly string[] = []): string {
   switch (kind) {
+    case 'password-attuale-errata':
+      return 'La password attuale non è corretta. Controlla e riprova.';
     case 'debole': {
       const parts: string[] = [];
       if (reasons.includes('length')) parts.push('è troppo corta');

@@ -9,8 +9,10 @@ import {
   passwordFailureMessage,
   passwordResetFailure,
   readPasswordLink,
+  validateCurrentPassword,
   validateNewPassword,
   validatePasswordConfirm,
+  validatePasswordDifferent,
   weakPasswordReasons,
   safeReturnPath,
   validateEmail,
@@ -97,16 +99,21 @@ test('readPasswordLink: serve token_hash e il tipo giusto per la pagina', () => 
   assert.equal(readPasswordLink({ token_hash: 5, type: 'invite' }, 'invito'), null);
 });
 
-test('validateNewPassword e validatePasswordConfirm', () => {
+test('validateCurrentPassword, validateNewPassword, validatePasswordDifferent e validatePasswordConfirm', () => {
+  assert.equal(validateCurrentPassword(''), 'Inserisci la password attuale.');
+  assert.equal(validateCurrentPassword('vecchia123'), undefined);
   assert.equal(validateNewPassword(''), 'Scegli una password.');
   assert.match(validateNewPassword('1234567') ?? '', /almeno 8 caratteri/);
   assert.equal(validateNewPassword('12345678'), undefined);
+  assert.match(validatePasswordDifferent('uguale123', 'uguale123') ?? '', /diversa/);
+  assert.equal(validatePasswordDifferent('vecchia123', 'nuova1234'), undefined);
   assert.equal(validatePasswordConfirm('abcdefgh', ''), 'Scrivi di nuovo la password per conferma.');
   assert.match(validatePasswordConfirm('abcdefgh', 'abcdefgi') ?? '', /non coincidono/);
   assert.equal(validatePasswordConfirm('abcdefgh', 'abcdefgh'), undefined);
 });
 
-test('classifyPasswordError: debole, uguale, sessione scaduta, rete', () => {
+test('classifyPasswordError: password attuale errata, debole, uguale, sessione scaduta, rete', () => {
+  assert.equal(classifyPasswordError({ code: 'invalid_current_password' }), 'password-attuale-errata');
   assert.equal(classifyPasswordError({ name: 'AuthWeakPasswordError', code: 'weak_password', reasons: ['pwned'] }), 'debole');
   assert.equal(classifyPasswordError({ status: 422, code: 'same_password' }), 'uguale');
   assert.equal(classifyPasswordError({ name: 'AuthSessionMissingError' }), 'sessione-scaduta');
@@ -117,14 +124,15 @@ test('classifyPasswordError: debole, uguale, sessione scaduta, rete', () => {
   assert.equal(classifyPasswordError(null), 'sconosciuto');
 });
 
-test('password debole: il messaggio usa solo i motivi dati dal server', () => {
+test('password debole e password attuale errata: il messaggio usa solo i motivi dati dal server', () => {
   assert.deepEqual(weakPasswordReasons({ reasons: ['length', 'pwned', 3] }), ['length', 'pwned']);
   assert.deepEqual(weakPasswordReasons(null), []);
+  assert.match(passwordFailureMessage('password-attuale-errata'), /password attuale non è corretta/i);
   assert.match(passwordFailureMessage('debole', ['pwned']), /violazioni di dati/);
   assert.doesNotMatch(passwordFailureMessage('debole', ['pwned']), /troppo corta/);
   assert.match(passwordFailureMessage('debole', ['length', 'characters']), /troppo corta.*tipi di caratteri/);
   assert.equal(passwordFailureMessage('debole'), 'Questa password non è abbastanza sicura. Scegline un’altra.');
-  for (const kind of ['debole', 'uguale', 'sessione-scaduta', 'troppi-tentativi', 'rete', 'server', 'sconosciuto'] as const) {
+  for (const kind of ['password-attuale-errata', 'debole', 'uguale', 'sessione-scaduta', 'troppi-tentativi', 'rete', 'server', 'sconosciuto'] as const) {
     assert.doesNotMatch(passwordFailureMessage(kind), /supabase|AuthApiError|weak_password|jwt|[45]dd/i);
   }
 });

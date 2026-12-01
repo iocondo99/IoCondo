@@ -372,12 +372,7 @@ function AdminRaccoltaDifferenziataContenuto() {
         <EmptyState
           icon="calendar-days"
           title="Nessun turno configurato"
-          description="Inserisci il primo turno settimanale di raccolta differenziata per renderlo visibile ai residenti."
-          action={{
-            label: 'Nuovo turno',
-            icon: 'calendar-plus',
-            onPress: apriNuovoTurno,
-          }}
+          description='Inserisci il primo turno settimanale di raccolta differenziata con "Aggiungi ritiro" in alto.'
         />
       ) : null}
 

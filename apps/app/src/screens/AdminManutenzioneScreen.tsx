@@ -745,10 +745,7 @@ function AdminManutenzioneContenuto() {
                           setFiltroRicercaTicket('');
                         },
                       }
-                    : {
-                        label: 'Nuova segnalazione',
-                        onPress: apriNuovoTicket,
-                      },
+                    : undefined,
               }}
             />
           </Card>
@@ -794,10 +791,12 @@ function AdminManutenzioneContenuto() {
                 description: filtroRicercaFornitori
                   ? 'Nessun fornitore corrisponde alla ricerca. Modifica il testo cercato.'
                   : 'Nessuna ditta convenzionata presente nella rubrica. Aggiungi il primo fornitore.',
-                action: {
-                  label: 'Nuovo fornitore convenzionato',
-                  onPress: apriNuovoFornitore,
-                },
+                action: filtroRicercaFornitori
+                  ? {
+                      label: 'Azzera filtri',
+                      onPress: () => setFiltroRicercaFornitori(''),
+                    }
+                  : undefined,
               }}
             />
           </Card>
