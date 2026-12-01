@@ -165,12 +165,11 @@ function AdminRaccoltaDifferenziataContenuto() {
     return filtraTurniRaccolta(turni, { giorno: giornoNum, ricerca });
   }, [turni, giornoFiltro, ricerca]);
 
-  const apriNuovoTurno = useCallback((giornoIniziale?: GiornoSettimana) => {
-    const giornoValido = typeof giornoIniziale === 'number' ? giornoIniziale : undefined;
+  const apriNuovoTurno = useCallback(() => {
     setTurnoInModifica(null);
     setTipoInput('');
-    setGiornoInput(giornoValido ? String(giornoValido) : '1');
-    setGiorniSelezionati(giornoValido ? [giornoValido] : []);
+    setGiornoInput('1');
+    setGiorniSelezionati([]);
     setNoteInput('');
     setErroriForm({});
     setErroreSalvataggio(null);
@@ -451,7 +450,6 @@ function AdminRaccoltaDifferenziataContenuto() {
           oggi={contesto.oggi}
           daLunedi
           onPressTurno={apriDettaglioTurno}
-          onAggiungi={(giorno) => apriNuovoTurno(giorno)}
         />
       ) : null}
 
