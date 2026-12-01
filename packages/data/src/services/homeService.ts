@@ -1,11 +1,12 @@
 import { assertOk, unwrap, type TypedSupabaseClient } from '@iocondo/supabase-client';
+import { palazziVisibiliUtente } from '../comunicazioni/palazziVisibili.ts';
 import {
   filtroNulloOppureIn,
   oggiIso,
   type AssembleaHome,
   type ComunicazioneHome,
   type RataHome,
-} from '../home/homeLogic';
+} from '../home/homeLogic.ts';
 
 /** Quante notifiche non lette si controllano per contare le comunicazioni da leggere. */
 const MAX_NON_LETTE = 100;
@@ -90,15 +91,7 @@ export function createHomeService(db: TypedSupabaseClient) {
       condominioId: string,
       limite = 3,
     ): Promise<{ righe: ComunicazioneHome[]; nonLette: number }> {
-      const unita = await unitaDi(userId);
-      const palazzi =
-        unita.length > 0
-          ? [
-              ...new Set(
-                unwrap(await db.from('unita_immobiliari').select('palazzo_id').in('id', unita)).map((u) => u.palazzo_id),
-              ),
-            ]
-          : [];
+      const palazzi = await palazziVisibiliUtente(db, userId, condominioId);
       const visibili = filtroNulloOppureIn('palazzo_id', palazzi);
 
       const nonLette = unwrap(

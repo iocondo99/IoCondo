@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, type AppStateStatus, Platform } from 'react-native';
 import type { NotificationItem } from '@iocondo/ui';
 import type { INotifica } from '@iocondo/shared-types';
 import { NOTIFICHE_MASSIMO_PANNELLO } from '@iocondo/data';
 import { services } from '@/services';
+
+const INTERVALLO_AGGIORNAMENTO_MS = 30_000;
 
 export interface NotificaItemUI extends NotificationItem {
   raw: INotifica;
@@ -10,8 +13,8 @@ export interface NotificaItemUI extends NotificationItem {
 
 /**
  * Notifiche in-app dell'utente: gestisce il caricamento delle non lette per il pannello,
- * il contatore reale delle non lette, la rimozione immediata quando lette o cliccate
- * e l'azione per segnarle tutte come lette.
+ * il contatore reale delle non lette, l'aggiornamento live (Realtime + focus/AppState + polling),
+ * la rimozione immediata quando lette o cliccate e l'azione per segnarle tutte come lette.
  */
 export function useNotifiche(userId: string | null) {
   const [elenco, setElenco] = useState<NotificaItemUI[]>([]);
@@ -53,7 +56,42 @@ export function useNotifiche(userId: string | null) {
 
   useEffect(() => {
     void carica();
-  }, [carica]);
+    if (!userId) return undefined;
+
+    const disiscrivi = services.profilo.sottoscriviMieNotifiche(userId, () => {
+      void carica();
+    });
+
+    const sub = AppState.addEventListener('change', (stato: AppStateStatus) => {
+      if (stato === 'active') void carica();
+    });
+
+    let rimuoviWeb: (() => void) | undefined;
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const alFocus = () => {
+        if (document.visibilityState !== 'hidden') void carica();
+      };
+      window.addEventListener('focus', alFocus);
+      document.addEventListener('visibilitychange', alFocus);
+      rimuoviWeb = () => {
+        window.removeEventListener('focus', alFocus);
+        document.removeEventListener('visibilitychange', alFocus);
+      };
+    }
+
+    const timer = setInterval(() => {
+      if (Platform.OS !== 'web' || typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void carica();
+      }
+    }, INTERVALLO_AGGIORNAMENTO_MS);
+
+    return () => {
+      disiscrivi();
+      sub.remove();
+      rimuoviWeb?.();
+      clearInterval(timer);
+    };
+  }, [userId, carica]);
 
   /** Segna una singola notifica come letta: la rimuove dal pannello delle non lette e decrementa il contatore. */
   const segnaLetta = useCallback(

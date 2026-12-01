@@ -13,52 +13,26 @@
  * collegata per l'utente, lo stato resta `'nessuna'` senza inventare `'letta'`.
  */
 import { assertOk, unwrap, unwrapMaybe, type TypedSupabaseClient } from '@iocondo/supabase-client';
-import { filtroNulloOppureIn, oggiIso } from '../home/homeLogic';
+import { filtroNulloOppureIn } from '../home/homeLogic.ts';
+import { notificaAggiornamentoNotifiche } from '../profilo/notificheEventi.ts';
+import { palazziVisibiliUtente } from './palazziVisibili.ts';
 import {
   comunicazioneVisibileA,
   mappaStatoLettura,
   statoLetturaDaNotifiche,
   type ComunicazioneRiga,
   type DettaglioComunicazione,
-} from './comunicazioniLogic';
+} from './comunicazioniLogic.ts';
 
 export function createComunicazioniService(db: TypedSupabaseClient) {
-  /** Palazzi a cui appartengono le unità dell'utente nel condominio selezionato. */
-  async function palazziDelCondomino(userId: string, condominioId: string): Promise<string[]> {
-    const oggi = oggiIso();
-    const [anagrafiche, ruoli, palazziCondominio] = await Promise.all([
-      db
-        .from('anagrafiche_unita')
-        .select('unita_id')
-        .eq('utente_id', userId)
-        .or(`data_fine.is.null,data_fine.gte.${oggi}`),
-      db.from('utente_entita_ruolo').select('unita_id').eq('utente_id', userId).not('unita_id', 'is', null),
-      db.from('palazzi').select('id').eq('condominio_id', condominioId),
-    ]);
-
-    const unitaCandidate = new Set<string>();
-    for (const r of unwrap(anagrafiche)) unitaCandidate.add(r.unita_id);
-    for (const r of unwrap(ruoli)) if (r.unita_id) unitaCandidate.add(r.unita_id);
-    const palazziIds = unwrap(palazziCondominio).map((p) => p.id);
-    if (unitaCandidate.size === 0 || palazziIds.length === 0) return [];
-
-    const unita = unwrap(
-      await db
-        .from('unita_immobiliari')
-        .select('palazzo_id')
-        .in('id', [...unitaCandidate])
-        .in('palazzo_id', palazziIds),
-    );
-    return [...new Set(unita.map((u) => u.palazzo_id))];
-  }
-
   return {
     /**
      * Comunicazioni pubblicate del condominio selezionato visibili all'utente (generali del condominio
-     * o specifiche dei suoi palazzi), arricchite con il nome dell'autore e lo stato di lettura.
+     * o specifiche dei suoi palazzi, oppure tutti i palazzi per il ruolo PORTIERE), arricchite con il
+     * nome dell'autore e lo stato di lettura.
      */
     async listMie(userId: string, condominioId: string): Promise<ComunicazioneRiga[]> {
-      const palazzi = await palazziDelCondomino(userId, condominioId);
+      const palazzi = await palazziVisibiliUtente(db, userId, condominioId);
       const visibili = filtroNulloOppureIn('palazzo_id', palazzi);
       const adesso = new Date().toISOString();
 
@@ -123,7 +97,7 @@ export function createComunicazioniService(db: TypedSupabaseClient) {
       );
       if (!post) return null;
 
-      const palazzi = await palazziDelCondomino(userId, condominioId);
+      const palazzi = await palazziVisibiliUtente(db, userId, condominioId);
       const adesso = new Date().toISOString();
       if (!comunicazioneVisibileA(post, condominioId, palazzi, adesso)) {
         return null;
@@ -179,6 +153,7 @@ export function createComunicazioniService(db: TypedSupabaseClient) {
           .eq('riferimento_id', postId)
           .eq('letta', false),
       );
+      notificaAggiornamentoNotifiche(userId);
     },
   };
 }

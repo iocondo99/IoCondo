@@ -1,12 +1,16 @@
 import { assertOk, unwrap, type TypedSupabaseClient } from '@iocondo/supabase-client';
 import type { TablesInsert, TablesUpdate } from '@iocondo/shared-types';
 import {
+  inserisciNotificheInAppSeAssenti,
+  risolviDestinatariResidentiCondominio,
+} from '../profilo/destinatariNotifiche.ts';
+import {
   trasformaComunicazioneRawInView,
   type ComunicazioneAdminRaw,
   type ComunicazioneAdminView,
   type ModificaComunicazioneAdminInput,
   type NuovaComunicazioneAdminInput,
-} from './comunicazioniAdminLogic';
+} from './comunicazioniAdminLogic.ts';
 
 export interface OpzionePalazzoComunicazione {
   id: string;
@@ -146,7 +150,8 @@ export function createComunicazioniAdminService(db: TypedSupabaseClient) {
 export type ComunicazioniAdminService = ReturnType<typeof createComunicazioniAdminService>;
 
 /**
- * Individua gli utenti destinatari e genera le righe in `notifiche`.
+ * Individua gli utenti destinatari residenti/portieri (esclusi Admin e autore) e genera
+ * le righe in `notifiche` solo se non già create dal trigger DB `trg_notifica_bacheca_post`.
  */
 async function generaNotificheDestinatari(
   db: TypedSupabaseClient,
@@ -158,80 +163,20 @@ async function generaNotificheDestinatari(
     autoreId: string | null;
   },
 ): Promise<void> {
-  const destinatariSet = new Set<string>();
+  const userIds = await risolviDestinatariResidentiCondominio(db, {
+    condominioId: params.condominioId,
+    palazzoId: params.palazzoId,
+    escludiUtenteId: params.autoreId,
+  });
 
-  if (params.palazzoId) {
-    // Destinatari del singolo palazzo
-    const { data: unita } = await db
-      .from('unita_immobiliari')
-      .select('id')
-      .eq('palazzo_id', params.palazzoId);
-
-    const unitaIds = (unita ?? []).map((u) => u.id);
-
-    if (unitaIds.length > 0) {
-      const [anagraficheRes, ruoliRes] = await Promise.all([
-        db.from('anagrafiche_unita').select('utente_id').in('unita_id', unitaIds),
-        db.from('utente_entita_ruolo').select('utente_id').in('unita_id', unitaIds),
-      ]);
-
-      for (const r of anagraficheRes.data ?? []) {
-        if (r.utente_id) destinatariSet.add(r.utente_id);
-      }
-      for (const r of ruoliRes.data ?? []) {
-        if (r.utente_id) destinatariSet.add(r.utente_id);
-      }
-    }
-  } else {
-    // Destinatari dell'intero condominio
-    const [ruoliCondominioRes, palazziCondominioRes] = await Promise.all([
-      db.from('utente_entita_ruolo').select('utente_id').eq('condominio_id', params.condominioId),
-      db.from('palazzi').select('id').eq('condominio_id', params.condominioId),
-    ]);
-
-    for (const r of ruoliCondominioRes.data ?? []) {
-      if (r.utente_id) destinatariSet.add(r.utente_id);
-    }
-
-    const palazziIds = (palazziCondominioRes.data ?? []).map((p) => p.id);
-    if (palazziIds.length > 0) {
-      const { data: unita } = await db
-        .from('unita_immobiliari')
-        .select('id')
-        .in('palazzo_id', palazziIds);
-
-      const unitaIds = (unita ?? []).map((u) => u.id);
-      if (unitaIds.length > 0) {
-        const { data: anagrafiche } = await db
-          .from('anagrafiche_unita')
-          .select('utente_id')
-          .in('unita_id', unitaIds);
-
-        for (const a of anagrafiche ?? []) {
-          if (a.utente_id) destinatariSet.add(a.utente_id);
-        }
-      }
-    }
-  }
-
-  // Escludi l'autore per non inviargli la notifica
-  if (params.autoreId) {
-    destinatariSet.delete(params.autoreId);
-  }
-
-  const ids = [...destinatariSet];
-  if (ids.length === 0) return;
-
-  const notificheDaInserire = ids.map((utenteId) => ({
-    utente_id: utenteId,
-    condominio_id: params.condominioId,
+  await inserisciNotificheInAppSeAssenti(db, {
+    condominioId: params.condominioId,
+    userIds,
     titolo: 'Nuova comunicazione in bacheca',
     corpo: params.titolo,
     tipo: 'COMUNICAZIONE',
-    riferimento_tabella: 'bacheca_post',
-    riferimento_id: params.postId,
-    letta: false,
-  }));
-
-  await db.from('notifiche').insert(notificheDaInserire);
+    riferimentoTabella: 'bacheca_post',
+    riferimentoId: params.postId,
+    chiaveTitoloDedup: 'Nuova comunicazione in bacheca',
+  });
 }

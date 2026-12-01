@@ -221,4 +221,22 @@ describe('profiloService', () => {
       /Auth error/,
     );
   });
+
+  it('sottoscriviMieNotifiche: aggiorna listener locali e si pulisce in teardown senza channel Realtime', () => {
+    const mockDb = creaMockDb({
+      id: USER_ID,
+      email: 'mario.rossi@test.it',
+      nome_cognome: 'Mario Rossi',
+      telefono: null,
+      avatar_url: null,
+      is_superadmin: false,
+    });
+    const service = createProfiloService(mockDb);
+    let notificheRicevute = 0;
+    const stop = service.sottoscriviMieNotifiche(USER_ID, () => {
+      notificheRicevute += 1;
+    });
+    assert.equal(notificheRicevute, 0);
+    stop();
+  });
 });

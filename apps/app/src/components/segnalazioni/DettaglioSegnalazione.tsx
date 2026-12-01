@@ -3,10 +3,13 @@ import { AppState, type AppStateStatus, Linking, StyleSheet, Text, View } from '
 import { useFocusEffect, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import {
   MESSAGGIO_FOTO_NON_DISPONIBILE,
+  OPZIONI_STATO_TICKET,
+  puoCambiareStatoSegnalazione,
   type AllegatoTicket,
   type DettaglioSegnalazione,
   type MessaggioTicket,
   type ModalitaSegnalazioni,
+  type StatoTicket,
 } from '@iocondo/data';
 import {
   Alert,
@@ -16,6 +19,7 @@ import {
   ErrorState,
   NonAutorizzato,
   PageHeader,
+  Select,
   Skeleton,
   SkeletonText,
   Textarea,
@@ -25,6 +29,7 @@ import {
   space,
   textStyle,
   useBreakpoint,
+  useToast,
 } from '@iocondo/ui';
 import { useProfilo } from '@/context/ProfiloContext';
 import { useBlocco } from '@/hooks/useBlocco';
@@ -152,6 +157,15 @@ function Contenuto({
       {dettaglio ? (
         <View style={styles.sezioni}>
           <Riepilogo dettaglio={dettaglio} />
+          {puoCambiareStatoSegnalazione(modalita) ? (
+            <GestioneStatoPortiere
+              dettaglio={dettaglio}
+              utenteId={utenteId}
+              condominioId={condominioId}
+              modalita={modalita}
+              onAggiornato={ricarica}
+            />
+          ) : null}
           <Foto allegati={dettaglio.allegati} />
           <Cronologia
             dettaglio={dettaglio}
@@ -163,6 +177,85 @@ function Contenuto({
         </View>
       ) : null}
     </View>
+  );
+}
+
+function GestioneStatoPortiere({
+  dettaglio,
+  utenteId,
+  condominioId,
+  modalita,
+  onAggiornato,
+}: {
+  dettaglio: DettaglioSegnalazione;
+  utenteId: string;
+  condominioId: string;
+  modalita: ModalitaSegnalazioni;
+  onAggiornato: () => void;
+}) {
+  const toast = useToast();
+  const [statoSelezionato, setStatoSelezionato] = useState<StatoTicket>(dettaglio.stato);
+  const [errore, setErrore] = useState<string | undefined>();
+  const [salvataggio, setSalvataggio] = useState(false);
+
+  useEffect(() => {
+    setStatoSelezionato(dettaglio.stato);
+    setErrore(undefined);
+  }, [dettaglio.id, dettaglio.stato]);
+
+  const salvaStato = useCallback(async () => {
+    if (salvataggio) return;
+    setErrore(undefined);
+    setSalvataggio(true);
+    try {
+      const esito = await services.segnalazioni.aggiornaStato(
+        utenteId,
+        condominioId,
+        dettaglio.id,
+        statoSelezionato,
+        modalita,
+      );
+      if (!esito.ok) {
+        setErrore(esito.errore);
+        return;
+      }
+      toast.show({ tone: 'success', message: 'Stato della segnalazione aggiornato.' });
+      onAggiornato();
+    } catch {
+      setErrore('Non è stato possibile aggiornare lo stato della segnalazione.');
+    } finally {
+      setSalvataggio(false);
+    }
+  }, [condominioId, dettaglio.id, modalita, onAggiornato, salvataggio, statoSelezionato, toast, utenteId]);
+
+  return (
+    <Card title="Gestione stato">
+      <View style={styles.griglia}>
+        <Select
+          label="Stato della segnalazione"
+          searchable={false}
+          options={OPZIONI_STATO_TICKET}
+          value={statoSelezionato}
+          onChange={(val) => {
+            setStatoSelezionato(val as StatoTicket);
+            setErrore(undefined);
+          }}
+          disabled={salvataggio}
+          error={errore}
+          helperText="Aggiorna lo stato dell’intervento (visibile all’amministratore e ai condòmini interessati)."
+        />
+        <View style={styles.azione}>
+          <Button
+            label="Aggiorna stato"
+            loadingLabel="Aggiornamento in corso…"
+            icon="check"
+            loading={salvataggio}
+            disabled={salvataggio || statoSelezionato === dettaglio.stato}
+            onPress={() => void salvaStato()}
+          />
+        </View>
+      </View>
+    </Card>
   );
 }
 

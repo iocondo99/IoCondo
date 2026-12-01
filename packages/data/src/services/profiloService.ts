@@ -13,6 +13,7 @@ export interface DettagliUnitaUtente {
 import { invokeFunction, type TypedSupabaseClient } from '@iocondo/supabase-client';
 import type { INotifica } from '@iocondo/shared-types';
 import { classifyAuthError } from '../auth/authMessages.ts';
+import { iscriviNotificheLocali, notificaAggiornamentoNotifiche } from '../profilo/notificheEventi.ts';
 import {
   risolviAssegnazioni,
   type CondominioBreve,
@@ -127,6 +128,7 @@ export function createProfiloService(db: TypedSupabaseClient) {
 
     async segnaMieNotificheLette(userId: string): Promise<void> {
       assertOk(await db.from('notifiche').update({ letta: true }).eq('utente_id', userId).eq('letta', false));
+      notificaAggiornamentoNotifiche(userId);
     },
 
     /**
@@ -166,6 +168,55 @@ export function createProfiloService(db: TypedSupabaseClient) {
 
     async segnaNotificaLetta(userId: string, id: string): Promise<void> {
       assertOk(await db.from('notifiche').update({ letta: true }).eq('utente_id', userId).eq('id', id));
+      notificaAggiornamentoNotifiche(userId);
+    },
+
+    /**
+     * Sottoscrive gli aggiornamenti delle notifiche dell'utente corrente:
+     * combina eventi locali in-process (es. apertura comunicazione) e Supabase Realtime se attivo.
+     */
+    sottoscriviMieNotifiche(userId: string, onChange: () => void): () => void {
+      if (!userId) return () => undefined;
+      const disiscriviLocale = iscriviNotificheLocali(userId, onChange);
+
+      let canale: ReturnType<TypedSupabaseClient['channel']> | null = null;
+      const clientRealtime = db as unknown as {
+        channel?: TypedSupabaseClient['channel'];
+        removeChannel?: TypedSupabaseClient['removeChannel'];
+      };
+
+      if (typeof clientRealtime.channel === 'function') {
+        try {
+          canale = clientRealtime
+            .channel(`notifiche-utente-${userId}`)
+            .on(
+              'postgres_changes',
+              {
+                event: '*',
+                schema: 'public',
+                table: 'notifiche',
+                filter: `utente_id=eq.${userId}`,
+              },
+              () => {
+                onChange();
+              },
+            )
+            .subscribe();
+        } catch {
+          canale = null;
+        }
+      }
+
+      return () => {
+        disiscriviLocale();
+        if (canale && typeof clientRealtime.removeChannel === 'function') {
+          try {
+            void clientRealtime.removeChannel(canale);
+          } catch {
+            // Ignora errori di chiusura canale in teardown
+          }
+        }
+      };
     },
 
     /**

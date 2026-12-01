@@ -161,12 +161,46 @@ serve(async (req) => {
   }
 
   if (autoreId) recipients.delete(autoreId);
+
+  // Per le comunicazioni in bacheca escludiamo tutti gli amministratori del condominio
+  if (rifTabella === 'bacheca_post') {
+    const [{ data: condoInfo }, { data: adminRuoli }] = await Promise.all([
+      db.from('condomini').select('admin_id').eq('id', condominioId).maybeSingle(),
+      db
+        .from('utente_entita_ruolo')
+        .select('utente_id, ruoli_piattaforma!inner(codice)')
+        .eq('condominio_id', condominioId)
+        .eq('ruoli_piattaforma.codice', 'ADMIN'),
+    ]);
+    if (condoInfo?.admin_id) recipients.delete(condoInfo.admin_id as string);
+    for (const r of (adminRuoli ?? []) as Array<{ utente_id: string | null }>) {
+      if (r.utente_id) recipients.delete(r.utente_id);
+    }
+  }
+
   const userIds = [...recipients];
   if (userIds.length === 0) return json({ destinatari: 0, push_inviate: 0 });
 
-  // --- Inbox in-app ---
+  // --- Inbox in-app (evita duplicati se un trigger DB ha gia' creato la notifica) ---
+  let utentiDaInserire = userIds;
+  if (rifId && rifTabella) {
+    const giaPresenti = new Set<string>();
+    for (const ids of chunk(userIds, 150)) {
+      const { data: esistenti } = await db
+        .from('notifiche')
+        .select('utente_id')
+        .eq('riferimento_tabella', rifTabella)
+        .eq('riferimento_id', rifId)
+        .in('utente_id', ids);
+      (esistenti ?? []).forEach((r) => {
+        if (r.utente_id) giaPresenti.add(r.utente_id);
+      });
+    }
+    utentiDaInserire = userIds.filter((uid) => !giaPresenti.has(uid));
+  }
+
   for (const rows of chunk(
-    userIds.map((utente_id) => ({
+    utentiDaInserire.map((utente_id) => ({
       utente_id,
       condominio_id: condominioId,
       titolo,

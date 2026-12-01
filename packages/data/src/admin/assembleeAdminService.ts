@@ -2,8 +2,12 @@ import { assertOk, unwrap, type TypedSupabaseClient } from '@iocondo/supabase-cl
 import {
   estraiTitoloELuogoAssemblea,
   titoloDefaultAssemblea,
-} from '../assemblee/assembleeLogic';
-import { BUCKET_DOCUMENTI_CONDOMINIO } from '../documenti/documentiLogic';
+} from '../assemblee/assembleeLogic.ts';
+import { BUCKET_DOCUMENTI_CONDOMINIO } from '../documenti/documentiLogic.ts';
+import {
+  inserisciNotificheInAppSeAssenti,
+  risolviDestinatariResidentiCondominio,
+} from '../profilo/destinatariNotifiche.ts';
 import {
   DURATA_LINK_FIRMATO_VERBALE_SECONDI,
   estraiSecondaConvocazioneDaLuogo,
@@ -18,7 +22,7 @@ import {
   type TipoDelibera,
   type UnitaAssembleaView,
   type VotoSceltaAdmin,
-} from './assembleeAdminLogic';
+} from './assembleeAdminLogic.ts';
 
 export interface CreaAssembleaAdminInput {
   condominioId: string;
@@ -477,7 +481,7 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
     },
 
     /**
-     * Aggiorna lo stato dell'assemblea (CONVOCATA -> IN_CORSO -> CONCLUSA).
+     * Aggiorna lo stato dell'assemblea (BOZZA -> CONVOCATA -> IN_CORSO -> CONCLUSA).
      */
     async aggiornaStatoAssemblea(
       assembleaId: string,
@@ -490,6 +494,48 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
             .update({ stato, updated_at: new Date().toISOString() })
             .eq('id', assembleaId),
         );
+
+        // Fallback non bloccante per ambienti senza trigger `trg_notifica_assemblea`
+        if (stato === 'CONVOCATA') {
+          try {
+            const { data: ass } = await db
+              .from('assemblee_testata')
+              .select('*')
+              .eq('id', assembleaId)
+              .maybeSingle();
+            if (ass?.condominio_id) {
+              const assRow = ass as {
+                condominio_id: string;
+                tipo: TipoAssembleaAdmin;
+                data: string;
+                luogo: string | null;
+                titolo?: string | null;
+              };
+              const info = estraiTitoloELuogoAssemblea({
+                tipo: assRow.tipo,
+                luogo: assRow.luogo,
+                titoloColonna: assRow.titolo,
+              });
+              const dataFormattata = new Date(assRow.data).toLocaleDateString('it-IT');
+              const userIds = await risolviDestinatariResidentiCondominio(db, {
+                condominioId: assRow.condominio_id,
+              });
+              await inserisciNotificheInAppSeAssenti(db, {
+                condominioId: assRow.condominio_id,
+                userIds,
+                titolo: 'Assemblea convocata',
+                corpo: `${info.titolo} — Convocazione del ${dataFormattata}`,
+                tipo: 'ASSEMBLEA',
+                riferimentoTabella: 'assemblee_testata',
+                riferimentoId: assembleaId,
+                chiaveTitoloDedup: 'Assemblea convocata',
+              });
+            }
+          } catch {
+            // Non blocca l'aggiornamento stato principale
+          }
+        }
+
         return { ok: true };
       } catch (err: any) {
         return { ok: false, errore: err.message || 'Errore aggiornamento stato assemblea' };
@@ -762,7 +808,8 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
     },
 
     /**
-     * Invia notifica di chiusura assemblea e disponibilità verbale ai residenti del condominio.
+     * Invia notifica di chiusura assemblea e disponibilità verbale ai residenti del condominio
+     * (esclusi gli amministratori).
      */
     async notificaChiusuraAssemblea(
       condominioId: string,
@@ -770,30 +817,23 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
       titoloAssemblea: string,
     ): Promise<{ ok: boolean; inviate: number; errore?: string }> {
       try {
-        // Recupera utenti con accesso al condominio
-        const ruoli = unwrap(
-          await db
-            .from('utente_entita_ruolo')
-            .select('utente_id')
-            .eq('condominio_id', condominioId),
-        );
-
-        const utentiUnici = Array.from(new Set((ruoli || []).map((r) => r.utente_id)));
-        if (utentiUnici.length === 0) {
+        const userIds = await risolviDestinatariResidentiCondominio(db, { condominioId });
+        if (userIds.length === 0) {
           return { ok: true, inviate: 0 };
         }
 
-        const righeNotifiche = utentiUnici.map((uId) => ({
-          utente_id: uId,
-          condominio_id: condominioId,
+        const inviate = await inserisciNotificheInAppSeAssenti(db, {
+          condominioId,
+          userIds,
           titolo: 'Verbale assemblea disponibile',
           corpo: `L'assemblea "${titoloAssemblea}" è conclusa ed è ora disponibile il verbale ufficiale in allegato.`,
           tipo: 'ASSEMBLEA',
-          letta: false,
-        }));
+          riferimentoTabella: 'assemblee_testata',
+          riferimentoId: assembleaId,
+          chiaveTitoloDedup: 'Verbale assemblea disponibile',
+        });
 
-        await db.from('notifiche').insert(righeNotifiche);
-        return { ok: true, inviate: utentiUnici.length };
+        return { ok: true, inviate };
       } catch (err: any) {
         return { ok: false, inviate: 0, errore: err.message };
       }

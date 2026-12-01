@@ -39,13 +39,22 @@ export function destinazioneNotifica(notifica: RiferimentoNotifica, vista: Vista
     if (admin) return id ? `/admin/comunicazioni?dettaglioId=${id}` : '/admin/comunicazioni';
     return id ? `/comunicazioni/${id}` : '/comunicazioni';
   }
-  if (tabella === 'assemblee' || tipo === 'ASSEMBLEA') {
+  if (tabella === 'assemblee' || tabella === 'assemblee_testata' || tipo === 'ASSEMBLEA') {
     if (admin) return id ? `/admin/assemblee/${id}` : '/admin/assemblee';
     return id ? `/assemblee/${id}` : '/assemblee';
   }
-  if (tabella === 'segnalazioni' || tipo === 'SEGNALAZIONE' || tipo === 'TICKET') {
+  if (
+    tabella === 'segnalazioni' ||
+    tabella === 'ticket_testata' ||
+    tabella === 'ticket_messaggi' ||
+    tipo === 'SEGNALAZIONE' ||
+    tipo === 'TICKET'
+  ) {
     if (admin) return id ? `/admin/manutenzione?dettaglioId=${id}` : '/admin/manutenzione';
     return id ? `/segnalazioni/${id}` : '/segnalazioni';
+  }
+  if (tabella === 'raccolta_differenziata' || tipo === 'RACCOLTA_DIFFERENZIATA') {
+    return admin ? '/admin/raccolta-differenziata' : '/raccolta-differenziata';
   }
   if (tabella === 'documenti' || tipo === 'DOCUMENTO') {
     if (admin) return id ? `/admin/documenti?dettaglioId=${id}` : '/admin/documenti';
@@ -64,7 +73,9 @@ export function destinazioneNotifica(notifica: RiferimentoNotifica, vista: Vista
     return id ? `/spese/${id}` : '/spese';
   }
   if (tipo === 'INVITO') return admin ? '/admin/inviti' : '/home';
-  if (tipo === 'PORTINERIA_PACCO' || tabella === 'pacchi') return admin ? null : '/home';
+  if (tipo === 'PORTINERIA_PACCO' || tabella === 'registro_pacchi' || tabella === 'pacchi') {
+    return admin ? null : '/pacchi';
+  }
   return null;
 }
 

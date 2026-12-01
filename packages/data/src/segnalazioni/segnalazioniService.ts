@@ -11,7 +11,9 @@ import {
   etichettaStatoTicket,
   filtraTicketVisibiliCondomino,
   filtraTicketVisibiliPortiere,
+  isStatoTicketValido,
   ordinaSegnalazioni,
+  puoCambiareStatoSegnalazione,
   scomponiPercorsoFotoStorage,
   statoBadgeDaStatoTicket,
   ticketVisibileInModalita,
@@ -94,6 +96,10 @@ export type RisultatoCreaSegnalazione =
 
 export type RisultatoAggiungiMessaggio =
   | { ok: true; messaggio: MessaggioTicket }
+  | { ok: false; errore: string };
+
+export type RisultatoAggiornaStatoSegnalazione =
+  | { ok: true; stato: StatoTicket; updatedAt: string; closedAt: string | null }
   | { ok: false; errore: string };
 
 /**
@@ -698,6 +704,62 @@ export function createSegnalazioniService(db: TypedSupabaseClient) {
           messaggio: inserito.messaggio,
           timestamp: inserito.timestamp,
         },
+      };
+    },
+
+    /**
+     * Aggiorna lo stato di una segnalazione (riservato alla modalità Portiere; l'Admin usa `manutenzione.cambiaStatoTicket`).
+     * I condòmini non possono cambiare stato né su client né tramite RLS DB.
+     */
+    async aggiornaStato(
+      userId: string,
+      condominioId: string,
+      ticketId: string,
+      nuovoStato: StatoTicket,
+      modalita: ModalitaSegnalazioni = 'condomino',
+    ): Promise<RisultatoAggiornaStatoSegnalazione> {
+      if (!puoCambiareStatoSegnalazione(modalita)) {
+        return {
+          ok: false,
+          errore: 'Solo l’amministratore o il portiere possono modificare lo stato della segnalazione.',
+        };
+      }
+      if (!isStatoTicketValido(nuovoStato)) {
+        return { ok: false, errore: 'Stato selezionato non valido.' };
+      }
+
+      const riga = await ticketVisibile(userId, condominioId, ticketId, modalita);
+      if (!riga) {
+        return { ok: false, errore: 'Questa segnalazione non è disponibile.' };
+      }
+
+      const adesso = new Date().toISOString();
+      const closedAt = nuovoStato === 'RISOLTO' ? adesso : null;
+
+      const { data, error } = await db
+        .from('ticket_testata')
+        .update({
+          stato: nuovoStato,
+          closed_at: closedAt,
+          updated_at: adesso,
+        })
+        .eq('id', riga.id)
+        .eq('condominio_id', condominioId)
+        .select('id, stato, updated_at, closed_at')
+        .maybeSingle();
+
+      if (error) {
+        return { ok: false, errore: 'Non è stato possibile aggiornare lo stato della segnalazione.' };
+      }
+      if (!data) {
+        return { ok: false, errore: 'Permessi insufficienti per modificare lo stato della segnalazione.' };
+      }
+
+      return {
+        ok: true,
+        stato: data.stato as StatoTicket,
+        updatedAt: data.updated_at,
+        closedAt: data.closed_at,
       };
     },
   };

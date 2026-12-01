@@ -436,6 +436,26 @@ export function filtraTicketVisibiliPortiere<T extends TicketIsolamentoInput>(
 
 // ─── Stati, priorità, ambito e riepilogo StatCard ────────────────────────────
 
+export const STATI_TICKET_ORDINATI: readonly StatoTicket[] = [
+  'APERTO',
+  'LAVORAZIONE',
+  'RISOLTO',
+];
+
+export const OPZIONI_STATO_TICKET: readonly { value: StatoTicket; label: string }[] = [
+  { value: 'APERTO', label: 'Aperto' },
+  { value: 'LAVORAZIONE', label: 'In lavorazione' },
+  { value: 'RISOLTO', label: 'Risolto' },
+];
+
+export function puoCambiareStatoSegnalazione(modalita: ModalitaSegnalazioni): boolean {
+  return modalita === 'portiere';
+}
+
+export function isStatoTicketValido(stato: string): stato is StatoTicket {
+  return stato === 'APERTO' || stato === 'LAVORAZIONE' || stato === 'RISOLTO';
+}
+
 export function statoBadgeDaStatoTicket(stato: StatoTicket): StatoBadgeTicket {
   switch (stato) {
     case 'APERTO':

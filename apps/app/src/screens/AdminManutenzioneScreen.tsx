@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { Href, useLocalSearchParams, useRouter } from 'expo-router';
 import {
+  Alert,
   DatePicker,
   Badge,
   Button,
@@ -132,6 +133,7 @@ function AdminManutenzioneContenuto() {
   const params = useLocalSearchParams<{ dettaglioId?: string; id?: string }>();
   const targetId = params.dettaglioId || params.id;
   const { condominio, profilo } = useProfilo();
+  const { isMobile } = useBreakpoint();
   const toast = useToast();
   const [tabAttivo, setTabAttivo] = useState<'ticket' | 'fornitori'>('ticket');
   const [tickets, setTickets] = useState<TicketAdminView[]>([]);
@@ -169,6 +171,8 @@ function AdminManutenzioneContenuto() {
   // Modale: Dettagli Ticket
   const [modaleDettagliAperta, setModaleDettagliAperta] = useState(false);
   const [ticketDettaglio, setTicketDettaglio] = useState<TicketAdminView | null>(null);
+  const [statoDettaglioInput, setStatoDettaglioInput] = useState<StatoTicket>('APERTO');
+  const [aggiornamentoStatoDettaglioInCorso, setAggiornamentoStatoDettaglioInCorso] = useState(false);
   const [nuovoMessaggioInput, setNuovoMessaggioInput] = useState('');
   const [invioMessaggioInCorso, setInvioMessaggioInCorso] = useState(false);
   // Modale: Modifica Ticket (Dati, Fornitore / Magic Link, Consuntivo)
@@ -224,6 +228,7 @@ function AdminManutenzioneContenuto() {
     const tkt = tickets.find((t) => t.id === targetId);
     if (tkt) {
       setTicketDettaglio(tkt);
+      setStatoDettaglioInput(tkt.stato);
       setNuovoMessaggioInput('');
       setModaleDettagliAperta(true);
     }
@@ -318,13 +323,14 @@ function AdminManutenzioneContenuto() {
     setTimeout(() => inputRagioneSocialeRef.current?.focus(), 150);
   };
   // Apertura Modale Dettagli Ticket
-  const apriDettagliTicket = (tkt: TicketAdminView) => {
+  const apriDettagliTicket = useCallback((tkt: TicketAdminView) => {
     setTicketDettaglio(tkt);
+    setStatoDettaglioInput(tkt.stato);
     setNuovoMessaggioInput('');
     setModaleDettagliAperta(true);
-  };
+  }, []);
   // Apertura Modale Modifica Ticket
-  const apriModaleModifica = (tkt: TicketAdminView) => {
+  const apriModaleModifica = useCallback((tkt: TicketAdminView) => {
     setTicketDaModificare(tkt);
     setTitoloModificaInput(tkt.titolo);
     setDescrizioneModificaInput(tkt.descrizione || '');
@@ -350,7 +356,7 @@ function AdminManutenzioneContenuto() {
     setLinkCopiato(false);
     setErroriModifica({});
     setModaleModificaAperta(true);
-  };
+  }, [categorie]);
   // Salvataggio Nuovo Ticket
   const salvaNuovoTicket = async () => {
     const ambitoScelto =
@@ -483,6 +489,34 @@ function AdminManutenzioneContenuto() {
       setSalvataggioModificaInCorso(false);
     }
   };
+  // Salva rapido cambio stato direttamente dalla modale Dettagli Ticket
+  const salvaStatoDaDettaglio = async () => {
+    if (!ticketDettaglio || !condominio?.id || aggiornamentoStatoDettaglioInCorso) return;
+    setAggiornamentoStatoDettaglioInCorso(true);
+    try {
+      await services.manutenzione.cambiaStatoTicket({
+        ticketId: ticketDettaglio.id,
+        condominioId: condominio.id,
+        stato: statoDettaglioInput,
+      });
+      toast.show({
+        message: 'Stato del ticket aggiornato con successo.',
+        tone: 'success',
+      });
+      const aggiornati = await services.manutenzione.listTickets(condominio.id);
+      setTickets(aggiornati);
+      const sel = aggiornati.find((t) => t.id === ticketDettaglio.id);
+      if (sel) {
+        setTicketDettaglio(sel);
+        setStatoDettaglioInput(sel.stato);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Errore durante l’aggiornamento dello stato.';
+      toast.show({ message: msg, tone: 'error' });
+    } finally {
+      setAggiornamentoStatoDettaglioInCorso(false);
+    }
+  };
   // Invia messaggio nel dettaglio ticket
   const inviaMessaggioDettaglio = async () => {
     if (!ticketDettaglio || !nuovoMessaggioInput.trim()) return;
@@ -602,7 +636,7 @@ function AdminManutenzioneContenuto() {
         ),
       },
     ],
-    [],
+    [apriModaleModifica],
   );
   // Colonne Tabella Fornitori
   const colonneFornitori: DataColumn<FornitoreAdminView>[] = useMemo(
@@ -886,6 +920,9 @@ function AdminManutenzioneContenuto() {
         }
       >
         <View style={styles.corpoModale}>
+          {erroriNuovoTicket.generale ? (
+            <Alert tone="error" message={erroriNuovoTicket.generale} />
+          ) : null}
           <Input
             inputRef={inputTitoloRef}
             label="Titolo del guasto"
@@ -1023,6 +1060,9 @@ function AdminManutenzioneContenuto() {
         }
       >
         <View style={styles.corpoModale}>
+          {erroriModifica.generale ? (
+            <Alert tone="error" message={erroriModifica.generale} />
+          ) : null}
           <Input
             label="Titolo del guasto"
             placeholder="Es. Perdita acqua locale autoclave"
@@ -1030,10 +1070,11 @@ function AdminManutenzioneContenuto() {
             onChangeText={setTitoloModificaInput}
             error={erroriModifica.titolo}
           />
-          <View style={styles.rigaDoppia}>
+          <View style={[styles.rigaDoppia, isMobile && styles.rigaDoppiaMobile]}>
             <View style={styles.colonnaMeta}>
               <Select
                 label="Priorità"
+                searchable={false}
                 options={OPZIONI_PRIORITA}
                 value={prioritaModificaInput}
                 onChange={(val) => setPrioritaModificaInput(val as PrioritaTicket)}
@@ -1042,6 +1083,7 @@ function AdminManutenzioneContenuto() {
             <View style={styles.colonnaMeta}>
               <Select
                 label="Stato ticket"
+                searchable={false}
                 options={OPZIONI_STATO_SELECT}
                 value={statoModificaInput}
                 onChange={(val) => setStatoModificaInput(val as StatoTicket)}
@@ -1137,13 +1179,34 @@ function AdminManutenzioneContenuto() {
         onClose={() => setModaleDettagliAperta(false)}
         title={ticketDettaglio ? `Dettagli Ticket: ${ticketDettaglio.titolo}` : 'Dettagli Ticket'}
         actions={
-          <ModalActions>
-            <Button
-              variant="secondary"
-              label="Chiudi"
-              onPress={() => setModaleDettagliAperta(false)}
-            />
-          </ModalActions>
+          ticketDettaglio ? (
+            <ModalActions>
+              <Button
+                variant="secondary"
+                label="Chiudi"
+                onPress={() => setModaleDettagliAperta(false)}
+              />
+              <Button
+                variant="secondary"
+                label="Modifica"
+                icon="pencil"
+                accessibilityHint="Apre il modulo completo di modifica e assegnazione fornitore"
+                onPress={() => {
+                  const target = ticketDettaglio;
+                  setModaleDettagliAperta(false);
+                  apriModaleModifica(target);
+                }}
+              />
+            </ModalActions>
+          ) : (
+            <ModalActions>
+              <Button
+                variant="secondary"
+                label="Chiudi"
+                onPress={() => setModaleDettagliAperta(false)}
+              />
+            </ModalActions>
+          )
         }
       >
         <View style={styles.corpoModale}>
@@ -1161,6 +1224,32 @@ function AdminManutenzioneContenuto() {
                   }
                 />
                 <Badge status="info" label={ticketDettaglio.categoria_nome} />
+              </View>
+              {/* Gestione rapida dello stato direttamente dal dettaglio */}
+              <View style={styles.sezioneIntervento}>
+                <Text style={styles.titoloSezioneModale}>Gestione stato ticket</Text>
+                <Select
+                  label="Stato dell’intervento"
+                  searchable={false}
+                  options={OPZIONI_STATO_SELECT}
+                  value={statoDettaglioInput}
+                  onChange={(val) => setStatoDettaglioInput(val as StatoTicket)}
+                  disabled={aggiornamentoStatoDettaglioInCorso}
+                />
+                <View style={styles.azioneStatoDettaglio}>
+                  <Button
+                    variant="primary"
+                    label="Aggiorna stato"
+                    loadingLabel="Aggiornamento…"
+                    icon="check"
+                    loading={aggiornamentoStatoDettaglioInCorso}
+                    disabled={
+                      aggiornamentoStatoDettaglioInCorso ||
+                      statoDettaglioInput === ticketDettaglio.stato
+                    }
+                    onPress={() => void salvaStatoDaDettaglio()}
+                  />
+                </View>
               </View>
               {/* Informazioni sintetiche */}
               <View style={styles.bloccoInfoDettaglio}>
@@ -1380,8 +1469,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: space[3],
   },
+  rigaDoppiaMobile: {
+    flexDirection: 'column',
+  },
   colonnaMeta: {
     flex: 1,
+  },
+  azioneStatoDettaglio: {
+    alignItems: 'flex-start',
   },
   sezioneIntervento: {
     backgroundColor: colors.background,

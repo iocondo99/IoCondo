@@ -434,6 +434,34 @@ export function createManutenzioneService(db: TypedSupabaseClient) {
     },
 
     /**
+     * Aggiorna rapidamente il solo stato del ticket (`APERTO` / `LAVORAZIONE` / `RISOLTO`),
+     * impostando coerentemente `closed_at`.
+     */
+    async cambiaStatoTicket(input: {
+      ticketId: string;
+      condominioId?: string;
+      stato: StatoTicket;
+    }): Promise<void> {
+      const adesso = new Date().toISOString();
+      const patch: TablesUpdate<'ticket_testata'> = {
+        stato: input.stato,
+        closed_at: input.stato === 'RISOLTO' ? adesso : null,
+        updated_at: adesso,
+      };
+      let q = db.from('ticket_testata').update(patch).eq('id', input.ticketId);
+      if (input.condominioId) {
+        q = q.eq('condominio_id', input.condominioId);
+      }
+      const res = await q.select('id').maybeSingle();
+      if (res.error) {
+        throw new Error(res.error.message);
+      }
+      if (!res.data) {
+        throw new Error('Impossibile aggiornare lo stato del ticket: ticket non trovato o permessi insufficienti.');
+      }
+    },
+
+    /**
      * Chiusura / risoluzione del ticket:
      * 1. Aggiorna stato in 'RISOLTO' e imposta `closed_at`
      * 2. Registra consuntivo spesa e note sull'ultimo intervento associato
@@ -515,7 +543,18 @@ export function createManutenzioneService(db: TypedSupabaseClient) {
         patch.closed_at = null;
       }
 
-      assertOk(await db.from('ticket_testata').update(patch).eq('id', input.ticketId));
+      const updatedRes = await db
+        .from('ticket_testata')
+        .update(patch)
+        .eq('id', input.ticketId)
+        .select('id')
+        .maybeSingle();
+      if (updatedRes.error) {
+        throw new Error(updatedRes.error.message);
+      }
+      if (!updatedRes.data) {
+        throw new Error('Impossibile salvare le modifiche: ticket non trovato o permessi insufficienti.');
+      }
 
       let resUrlMagico: string | undefined;
 
@@ -532,6 +571,7 @@ export function createManutenzioneService(db: TypedSupabaseClient) {
         const primoIntervento = ultimiInterventi?.[0];
         if (primoIntervento) {
           const intId = primoIntervento.id;
+          const fornitoreCambiato = primoIntervento.fornitore_id !== input.fornitoreId;
           const patchInt: TablesUpdate<'ticket_interventi'> = {
             fornitore_id: input.fornitoreId,
             data_prevista: input.dataPrevista || null,
@@ -545,24 +585,29 @@ export function createManutenzioneService(db: TypedSupabaseClient) {
           const tokens = unwrap(
             await db
               .from('fornitori_tokens')
-              .select('url_magico')
+              .select('token, url_magico, data_scadenza, used_at')
               .eq('ticket_intervento_id', intId)
-              .limit(1),
+              .order('data_scadenza', { ascending: false })
+              .limit(5),
           );
-          const primoToken = tokens?.[0];
-          if (primoToken?.url_magico) {
-            resUrlMagico = primoToken.url_magico;
-          } else {
+          const haTokenAttivo = (tokens ?? []).some(
+            (t) => !t.used_at && new Date(t.data_scadenza) > new Date(),
+          );
+          if (tokens?.[0]?.url_magico) {
+            resUrlMagico = tokens[0].url_magico;
+          } else if (fornitoreCambiato || !haTokenAttivo) {
             const token = generaTokenSicuro();
             const tokenHash = await sha256Hex(token);
             const scadenza = new Date(Date.now() + 14 * 86_400_000).toISOString();
             const urlMagico = generaUrlMagicLink(token, input.baseUrl);
-            await db.from('fornitori_tokens').insert({
-              token: tokenHash,
-              ticket_intervento_id: intId,
-              url_magico: null,
-              data_scadenza: scadenza,
-            });
+            assertOk(
+              await db.from('fornitori_tokens').insert({
+                token: tokenHash,
+                ticket_intervento_id: intId,
+                url_magico: null,
+                data_scadenza: scadenza,
+              }),
+            );
             resUrlMagico = urlMagico;
           }
         } else {

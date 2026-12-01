@@ -285,7 +285,7 @@ export function ModuloNuovaSegnalazione(props: Props) {
           disabled={invio}
         />
         <Text style={[textStyle('secondary', breakpoint), styles.nota]}>
-          Il cambio di stato e l’eventuale assegnazione del fornitore sono gestiti dall’amministratore.
+          Il cambio di stato può essere effettuato dall’amministratore o dal portiere; l’eventuale assegnazione del fornitore è gestita dall’amministratore.
         </Text>
       </View>
     </Modal>

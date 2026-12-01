@@ -50,9 +50,11 @@ function creaMock(opz: { unita?: string[]; file?: string[]; uploadFallisce?: boo
     riga(T_ALTRO_COND, { condominio_id: COND_B, palazzo_id: null, scala_colonna_id: null }),
   ];
   const inserimenti: Array<{ tabella: string; valori: any }> = [];
+  const aggiornamenti: Array<{ tabella: string; valori: any; cond: Map<string, unknown> }> = [];
   const uploads: string[] = [];
   const signed: Array<{ path: string; exp: number }> = [];
   let publicUrl = false;
+  const aggiornaRestituisceNull = (opz as { aggiornaRestituisceNull?: boolean }).aggiornaRestituisceNull ?? false;
 
   const allegati = [
     { id: 'al1', ticket_id: T_SCALA_A, url_storage: `${COND_A}/${T_SCALA_A}/foto.jpg`, tipo_file: 'FOTO', caricato_da: USER, created_at: '2026-01-02T00:00:00Z' },
@@ -66,7 +68,7 @@ function creaMock(opz: { unita?: string[]; file?: string[]; uploadFallisce?: boo
     from(tabella: string) {
       const eq = new Map<string, unknown>();
       const inn = new Map<string, unknown[]>();
-      let modo: 'select' | 'insert' = 'select';
+      let modo: 'select' | 'insert' | 'update' = 'select';
       let valori: any;
       const catena: any = {
         select() { return catena; },
@@ -76,7 +78,21 @@ function creaMock(opz: { unita?: string[]; file?: string[]; uploadFallisce?: boo
         or() { return catena; },
         order() { return catena; },
         insert(v: any) { modo = 'insert'; valori = v; inserimenti.push({ tabella, valori: v }); return catena; },
-        async maybeSingle() { return { data: esegui()[0] ?? null, error: null }; },
+        update(v: any) {
+          modo = 'update';
+          valori = v;
+          aggiornamenti.push({ tabella, valori: v, cond: eq });
+          return catena;
+        },
+        async maybeSingle() {
+          if (modo === 'update') {
+            if (aggiornaRestituisceNull) return { data: null, error: null };
+            const trovato = esegui()[0];
+            if (!trovato) return { data: null, error: null };
+            return { data: { ...trovato, ...valori }, error: null };
+          }
+          return { data: esegui()[0] ?? null, error: null };
+        },
         async single() {
           if (modo === 'insert') {
             return { data: { id: 'new', timestamp: '2026-01-05T00:00:00Z', ticket_id: valori.ticket_id, mittente_id: valori.mittente_id, messaggio: valori.messaggio }, error: null };
@@ -84,7 +100,7 @@ function creaMock(opz: { unita?: string[]; file?: string[]; uploadFallisce?: boo
           return { data: esegui()[0] ?? null, error: null };
         },
         then(ok: any, ko: any) {
-          const r = modo === 'insert' ? { data: null, error: null } : { data: esegui(), error: null };
+          const r = modo === 'insert' || modo === 'update' ? { data: null, error: null } : { data: esegui(), error: null };
           return Promise.resolve(r).then(ok, ko);
         },
       };
@@ -148,6 +164,7 @@ function creaMock(opz: { unita?: string[]; file?: string[]; uploadFallisce?: boo
   return {
     db: db as unknown as TypedSupabaseClient,
     inserimenti,
+    aggiornamenti,
     uploads,
     signed,
     get publicUrl() { return publicUrl; },
@@ -257,5 +274,32 @@ describe('segnalazioniService — creazione e messaggi', () => {
     assert.equal(ins.messaggio, 'Aggiornamento');
     const ko = await s.aggiungiMessaggio(USER, COND_A, T_SCALA_B, 'ciao');
     assert.equal(ko.ok, false);
+  });
+
+  it('il portiere può aggiornare lo stato di un ticket del condominio, mentre il condòmino è bloccato', async () => {
+    const m = creaMock();
+    const s = createSegnalazioniService(m.db);
+
+    const negatoCondomino = await s.aggiornaStato(USER, COND_A, T_SCALA_A, 'LAVORAZIONE', 'condomino');
+    assert.equal(negatoCondomino.ok, false);
+    assert.equal(m.aggiornamenti.length, 0);
+
+    const negatoAltroCond = await s.aggiornaStato(USER, COND_A, T_ALTRO_COND, 'LAVORAZIONE', 'portiere');
+    assert.equal(negatoAltroCond.ok, false);
+    assert.equal(m.aggiornamenti.length, 0);
+
+    const okLavorazione = await s.aggiornaStato(USER, COND_A, T_SCALA_B, 'LAVORAZIONE', 'portiere');
+    assert.equal(okLavorazione.ok, true);
+    if (okLavorazione.ok) {
+      assert.equal(okLavorazione.stato, 'LAVORAZIONE');
+      assert.equal(okLavorazione.closedAt, null);
+    }
+
+    const okRisolto = await s.aggiornaStato(USER, COND_A, T_SCALA_B, 'RISOLTO', 'portiere');
+    assert.equal(okRisolto.ok, true);
+    if (okRisolto.ok) {
+      assert.equal(okRisolto.stato, 'RISOLTO');
+      assert.ok(okRisolto.closedAt);
+    }
   });
 });

@@ -8,11 +8,14 @@ import {
   filtraSegnalazioni,
   filtraTicketVisibiliCondomino,
   filtraTicketVisibiliPortiere,
+  isStatoTicketValido,
+  OPZIONI_STATO_TICKET,
   opzioniFiltroAmbitoSegnalazioni,
   opzioniFiltroStatoSegnalazioni,
   ordinaSegnalazioni,
   ordineDaColonnaSegnalazioni,
   paginaSegnalazioni,
+  puoCambiareStatoSegnalazione,
   riepilogoSegnalazioni,
   sanificaNomeFileFoto,
   statoBadgeDaStatoTicket,
@@ -276,5 +279,13 @@ describe('validazione nuova segnalazione su ambiti condivisi', () => {
     assert.ok(validaAllegatiFotoTicket([{ name: 'a.exe', size: 100, type: 'application/x-msdownload' }]));
     assert.equal(validaMessaggioTicket('  ').valido, false);
     assert.deepEqual(validaMessaggioTicket('aggiornamento'), { valido: true, testo: 'aggiornamento' });
+  });
+
+  it('cambio stato consentito solo in modalità portiere e con stati validi', () => {
+    assert.equal(puoCambiareStatoSegnalazione('portiere'), true);
+    assert.equal(puoCambiareStatoSegnalazione('condomino'), false);
+    assert.equal(OPZIONI_STATO_TICKET.length, 3);
+    assert.equal(isStatoTicketValido('LAVORAZIONE'), true);
+    assert.equal(isStatoTicketValido('CHIUSA'), false);
   });
 });

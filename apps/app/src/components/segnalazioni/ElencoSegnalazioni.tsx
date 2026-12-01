@@ -252,7 +252,7 @@ export function ElencoSegnalazioni(props: Props) {
         )}
         {scheda('circle-alert', 'Aperte', riepilogo.aperte, 'In attesa di essere prese in carico')}
         {scheda('wrench', 'In lavorazione', riepilogo.inLavorazione, 'Intervento in corso')}
-        {scheda('circle-check', 'Risolte', riepilogo.risolte, 'Chiuse dall’amministratore')}
+        {scheda('circle-check', 'Risolte', riepilogo.risolte, 'Segnalazioni risolte e chiuse')}
       </View>
 
       <Card>

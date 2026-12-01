@@ -384,8 +384,8 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         tone: 'success',
         message: eraBozza
           ? esito.accodate > 0
-            ? `Assemblea convocata! Email accodate per ${esito.accodate} destinatari.`
-            : 'Assemblea convocata! Nessuna nuova email da accodare.'
+            ? `Assemblea convocata e notificata in app! Email accodate per ${esito.accodate} destinatari.`
+            : 'Assemblea convocata e notificata in app! Nessuna nuova email da accodare.'
           : esito.accodate > 0
             ? `Convocazione accodata per ${esito.accodate} destinatari.`
             : 'Nessuna nuova email da accodare (già inviate o indirizzi assenti).',

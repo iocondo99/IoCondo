@@ -50,6 +50,11 @@ function etichettaTipo(tipo: string | null): string {
       return 'Segnalazioni';
     case 'DOCUMENTO':
       return 'Documenti';
+    case 'RACCOLTA_DIFFERENZIATA':
+      return 'Raccolta rifiuti';
+    case 'PORTINERIA_PACCO':
+    case 'PACCO':
+      return 'Portineria / Pacchi';
     case 'PAGAMENTO':
     case 'RATA':
     case 'BOLLETTINO_EMESSO':
