@@ -17,6 +17,7 @@ export interface IUtente {
   telefono: string | null;
   avatar_url: string | null;
   is_superadmin: boolean;
+  tipologia?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1139,7 +1140,7 @@ export interface Database {
     Tables: {
       utenti: {
         Row: Plain<IUtente>;
-        Insert: Plain<Omit<IUtente, 'email' | 'nome_cognome' | 'telefono' | 'avatar_url' | 'is_superadmin' | 'created_at' | 'updated_at'> & Partial<Pick<IUtente, 'email' | 'nome_cognome' | 'telefono' | 'avatar_url' | 'is_superadmin' | 'created_at' | 'updated_at'>>>;
+        Insert: Plain<Omit<IUtente, 'email' | 'nome_cognome' | 'telefono' | 'avatar_url' | 'is_superadmin' | 'tipologia' | 'created_at' | 'updated_at'> & Partial<Pick<IUtente, 'email' | 'nome_cognome' | 'telefono' | 'avatar_url' | 'is_superadmin' | 'tipologia' | 'created_at' | 'updated_at'>>>;
         Update: Plain<Partial<IUtente>>;
         Relationships: [];
       };

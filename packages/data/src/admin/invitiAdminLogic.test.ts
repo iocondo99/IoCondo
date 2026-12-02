@@ -6,9 +6,11 @@ import {
   calcolaStatoInvito,
   etichettaRuoloInvitoAdmin,
   filtraInviti,
+  flagsDaRuoloInvito,
   formattaDataItaliana,
   formattaDataRelativaInvito,
   isEmailValida,
+  ruoloInvitoDaFlags,
   trasformaInvitoRawInView,
   type InvitoPendenteRaw,
   type RigaInvitoAdminView,
@@ -136,11 +138,20 @@ test('calcolaDataInvioStimata: calcola 7 giorni prima della scadenza', () => {
   assert.equal(stimata.dataTesto, '05/11/2026');
 });
 
-test('etichettaRuoloInvitoAdmin: restituisce etichette corrette con supporto ibrido', () => {
+test('etichettaRuoloInvitoAdmin, flagsDaRuoloInvito e ruoloInvitoDaFlags gestiscono singolo e doppio ruolo', () => {
   assert.equal(etichettaRuoloInvitoAdmin('CONDOMINO', false), 'Condòmino');
   assert.equal(etichettaRuoloInvitoAdmin('CONDOMINO', true), 'Condòmino e portiere');
   assert.equal(etichettaRuoloInvitoAdmin('PORTIERE', false), 'Portiere');
   assert.equal(etichettaRuoloInvitoAdmin('ADMIN', false), 'Amministratore');
+
+  assert.deepEqual(flagsDaRuoloInvito('CONDOMINO', false), { condomino: true, portiere: false });
+  assert.deepEqual(flagsDaRuoloInvito('CONDOMINO', true), { condomino: true, portiere: true });
+  assert.deepEqual(flagsDaRuoloInvito('PORTIERE', false), { condomino: false, portiere: true });
+
+  assert.deepEqual(ruoloInvitoDaFlags(true, false), { ruoloCodice: 'CONDOMINO', flagPortiere: false });
+  assert.deepEqual(ruoloInvitoDaFlags(false, true), { ruoloCodice: 'PORTIERE', flagPortiere: false });
+  assert.deepEqual(ruoloInvitoDaFlags(true, true), { ruoloCodice: 'CONDOMINO', flagPortiere: true });
+  assert.equal(ruoloInvitoDaFlags(false, false), null);
 });
 
 test('trasformaInvitoRawInView: converte riga grezza in vista completa', () => {

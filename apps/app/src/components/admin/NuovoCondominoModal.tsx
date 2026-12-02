@@ -7,7 +7,6 @@ import {
 import {
   Alert,
   Button,
-  Checkbox,
   Input,
   LoadingState,
   Modal,
@@ -20,6 +19,7 @@ import {
   useToast,
   type SelectOption,
 } from '@iocondo/ui';
+import { RuoliResidenteCheckboxes } from '@/components/admin/RuoliResidenteCheckboxes';
 import { services } from '@/services';
 
 export interface NuovoCondominoModalProps {
@@ -412,28 +412,19 @@ export function NuovoCondominoModal({
           </>
           ) : null}
 
-          <View style={styles.gruppoRuoli}>
-            <Text style={styles.etichettaRuoli}>Ruolo *</Text>
-            <Checkbox
-              checked={ruoloCondomino}
-              onChange={(v) => {
-                setRuoloCondomino(v);
-                if (erroreForm) setErroreForm(null);
-              }}
-              label="Condòmino"
-              disabled={salvataggio}
-            />
-            <Checkbox
-              checked={ruoloPortiere}
-              onChange={(v) => {
-                setRuoloPortiere(v);
-                if (erroreForm) setErroreForm(null);
-              }}
-              label="Portiere"
-              helperText="Se selezioni entrambi i ruoli l'utente avrà anche 'Le mie rate' e il 'Registro pacchi'."
-              disabled={salvataggio}
-            />
-          </View>
+          <RuoliResidenteCheckboxes
+            condomino={ruoloCondomino}
+            portiere={ruoloPortiere}
+            onChangeCondomino={(v) => {
+              setRuoloCondomino(v);
+              if (erroreForm) setErroreForm(null);
+            }}
+            onChangePortiere={(v) => {
+              setRuoloPortiere(v);
+              if (erroreForm) setErroreForm(null);
+            }}
+            disabled={salvataggio}
+          />
         </View>
       )}
     </Modal>
@@ -443,13 +434,6 @@ export function NuovoCondominoModal({
 const styles = StyleSheet.create({
   form: {
     gap: space[3],
-  },
-  gruppoRuoli: {
-    gap: space[2],
-  },
-  etichettaRuoli: {
-    color: colors.text.primary,
-    fontWeight: '600',
   },
   nuovaUnitaBox: {
     gap: space[3],

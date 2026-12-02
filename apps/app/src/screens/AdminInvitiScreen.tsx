@@ -8,9 +8,11 @@ import {
 import {
   calcolaStatisticheInviti,
   filtraInviti,
+  flagsDaRuoloInvito,
   type RigaInvitoAdminView,
 } from '@iocondo/data';
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -33,6 +35,7 @@ import {
 } from '@iocondo/ui';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { NuovoCondominoModal } from '@/components/admin/NuovoCondominoModal';
+import { RuoliResidenteCheckboxes } from '@/components/admin/RuoliResidenteCheckboxes';
 import { useProfilo } from '@/context/ProfiloContext';
 import { services } from '@/services';
 
@@ -82,33 +85,126 @@ function AdminInvitiContenuto() {
   // Revoca invito (ConfirmDialog)
   const [invitoDaRevocare, setInvitoDaRevocare] = useState<RigaInvitoAdminView | null>(null);
 
-  // Modale azioni invito (si apre cliccando la riga)
+  // Modale dettaglio e modifica ruolo (si apre cliccando la riga)
   const [invitoAzioni, setInvitoAzioni] = useState<RigaInvitoAdminView | null>(null);
+  const [inModificaRuolo, setInModificaRuolo] = useState(false);
+  const [editCondomino, setEditCondomino] = useState(true);
+  const [editPortiere, setEditPortiere] = useState(false);
+  const [erroreRuolo, setErroreRuolo] = useState<string | null>(null);
+  const [salvataggioRuolo, setSalvataggioRuolo] = useState(false);
 
   // Sollecito / Rinnovo in corso
   const [azioneInCorsoId, setAzioneInCorsoId] = useState<string | null>(null);
 
-  const caricaDati = useCallback(async () => {
+  const caricaDati = useCallback(async (): Promise<RigaInvitoAdminView[]> => {
     if (!condominio?.id) {
       setCaricamento(false);
-      return;
+      return [];
     }
     setCaricamento(true);
     setErrore(false);
     try {
       const listaInviti = await services.invitiAdmin.list(condominio.id);
-      setInviti(listaInviti);
+      setInvitoListSafe(listaInviti);
+      return listaInviti;
     } catch (err) {
       console.error('Errore durante il caricamento degli inviti:', err);
       setErrore(true);
+      return [];
     } finally {
       setCaricamento(false);
     }
   }, [condominio?.id]);
 
+  const setInvitoListSafe = (lista: RigaInvitoAdminView[]) => {
+    setInviti(lista);
+  };
+
   useEffect(() => {
-    caricaDati();
+    void caricaDati();
   }, [caricaDati]);
+
+  const apriDettaglioInvito = (riga: RigaInvitoAdminView) => {
+    setInvitoAzioni(riga);
+    setInModificaRuolo(false);
+    setErroreRuolo(null);
+  };
+
+  const chiudiDettaglioInvito = () => {
+    if (salvataggioRuolo) return;
+    setInvitoAzioni(null);
+    setInModificaRuolo(false);
+    setErroreRuolo(null);
+  };
+
+  const apriModificaRuolo = () => {
+    if (!invitoAzioni) return;
+    const flags = flagsDaRuoloInvito(invitoAzioni.ruoloCodice, invitoAzioni.flagPortiere);
+    setEditCondomino(flags.condomino);
+    setEditPortiere(flags.portiere);
+    setErroreRuolo(null);
+    setInModificaRuolo(true);
+  };
+
+  const salvaModificaRuolo = async () => {
+    if (!invitoAzioni || !condominio?.id) return;
+    if (!editCondomino && !editPortiere) {
+      setErroreRuolo('Seleziona almeno un ruolo: Condòmino e/o Portiere.');
+      return;
+    }
+
+    setSalvataggioRuolo(true);
+    setErroreRuolo(null);
+    try {
+      const esito = await services.invitiAdmin.aggiornaRuolo({
+        token: invitoAzioni.token,
+        condominioId: condominio.id,
+        email: invitoAzioni.email,
+        stato: invitoAzioni.stato,
+        utenteId: invitoAzioni.utenteId,
+        unitaId: invitoAzioni.unitaId,
+        ruoloCondomino: editCondomino,
+        ruoloPortiere: editPortiere,
+      });
+
+      const listaAggiornata = await caricaDati();
+      const targetAggiornato =
+        listaAggiornata.find((r) => r.token === invitoAzioni.token) ??
+        listaAggiornata.find(
+          (r) => r.email.trim().toLowerCase() === invitoAzioni.email.trim().toLowerCase(),
+        );
+
+      if (targetAggiornato) {
+        setInvitoAzioni(targetAggiornato);
+      } else {
+        setInvitoAzioni((prev) =>
+          prev
+            ? {
+                ...prev,
+                ruoloCodice: esito.ruoloCodice,
+                flagPortiere: esito.flagPortiere,
+                ruoloEtichetta: esito.ruoloEtichetta,
+              }
+            : null,
+        );
+      }
+
+      setInModificaRuolo(false);
+      toast.show({
+        tone: 'success',
+        message: 'Ruolo aggiornato con successo.',
+      });
+    } catch (err: unknown) {
+      console.error('Errore durante aggiornamento ruolo:', err);
+      setErroreRuolo(
+        err instanceof Error
+          ? err.message
+          : 'Non è stato possibile aggiornare il ruolo. Riprova.',
+      );
+    } finally {
+      setSalvataggioRuolo(false);
+    }
+  };
 
   const statistiche = useMemo(() => calcolaStatisticheInviti(inviti), [inviti]);
 
@@ -217,14 +313,14 @@ function AdminInvitiContenuto() {
       },
       {
         key: 'ruolo',
-        header: 'Ruolo proposto',
+        header: 'Ruolo',
         cell: (r) => (
           <Badge
-            status={r.ruoloCodice === 'PORTIERE' ? 'neutral' : 'info'}
+            status={r.ruoloCodice === 'PORTIERE' && !r.flagPortiere ? 'neutral' : 'info'}
             label={r.ruoloEtichetta}
           />
         ),
-        mobileLabel: 'Ruolo proposto',
+        mobileLabel: 'Ruolo',
         minWidth: 190,
       },
       {
@@ -328,7 +424,7 @@ function AdminInvitiContenuto() {
           rows={invitiFiltrati}
           getRowKey={(r) => r.token}
           getRowLabel={(r) => `${r.email}, ruolo ${r.ruoloEtichetta}, stato ${r.stato}`}
-          onRowPress={(r) => setInvitoAzioni(r)}
+          onRowPress={apriDettaglioInvito}
           loading={caricamento}
           error={
             errore
@@ -390,80 +486,171 @@ function AdminInvitiContenuto() {
         />
       </Card>
 
-      {/* Modale "Azioni invito" — si apre cliccando una riga dell'elenco */}
+      {/* Modale dettaglio utente/invito — con modifica ruolo tramite icona matita accanto a Chiudi */}
       <Modal
         visible={!!invitoAzioni}
-        onClose={() => setInvitoAzioni(null)}
-        title="Azioni invito"
-        description={invitoAzioni ? invitoAzioni.email : undefined}
+        onClose={chiudiDettaglioInvito}
+        dismissible={!salvataggioRuolo}
+        title={
+          inModificaRuolo
+            ? 'Modifica ruolo'
+            : invitoAzioni?.stato === 'ACCETTATO'
+              ? 'Dettaglio utente'
+              : 'Dettaglio invito'
+        }
+        description={
+          invitoAzioni
+            ? invitoAzioni.nomeCognome
+              ? `${invitoAzioni.nomeCognome} · ${invitoAzioni.email}`
+              : invitoAzioni.email
+            : undefined
+        }
         actions={
           <ModalActions>
-            <Button variant="secondary" label="Chiudi" onPress={() => setInvitoAzioni(null)} />
+            {inModificaRuolo ? (
+              <>
+                <Button
+                  variant="secondary"
+                  label="Annulla"
+                  disabled={salvataggioRuolo}
+                  onPress={() => {
+                    setInModificaRuolo(false);
+                    setErroreRuolo(null);
+                  }}
+                />
+                <Button
+                  variant="primary"
+                  label="Salva modifiche"
+                  loading={salvataggioRuolo}
+                  onPress={() => void salvaModificaRuolo()}
+                />
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="secondary"
+                  label="Chiudi"
+                  onPress={chiudiDettaglioInvito}
+                  disabled={!!azioneInCorsoId}
+                />
+                {invitoAzioni && invitoAzioni.ruoloCodice !== 'ADMIN' ? (
+                  <Button
+                    variant="primary"
+                    label="Modifica"
+                    icon="pencil"
+                    onPress={apriModificaRuolo}
+                    disabled={!!azioneInCorsoId}
+                  />
+                ) : null}
+              </>
+            )}
           </ModalActions>
         }
       >
         {invitoAzioni ? (
-          <View style={styles.azioniModale}>
-            <View style={styles.rigaDettaglioModale}>
-              <Text style={styles.testoSecondario}>Ruolo proposto</Text>
-              <Badge
-                status={invitoAzioni.ruoloCodice === 'PORTIERE' ? 'neutral' : 'info'}
-                label={invitoAzioni.ruoloEtichetta}
-              />
-            </View>
-            <View style={styles.rigaDettaglioModale}>
-              <Text style={styles.testoSecondario}>Stato</Text>
-              <Badge status={invitoAzioni.statoBadge} />
-            </View>
+          inModificaRuolo ? (
+            <View style={styles.azioniModale}>
+              {erroreRuolo ? <Alert tone="error" message={erroreRuolo} /> : null}
 
-            {invitoAzioni.stato === 'IN_ATTESA' ? (
-              <>
+              <RuoliResidenteCheckboxes
+                condomino={editCondomino}
+                portiere={editPortiere}
+                onChangeCondomino={(v) => {
+                  setEditCondomino(v);
+                  if (erroreRuolo) setErroreRuolo(null);
+                }}
+                onChangePortiere={(v) => {
+                  setEditPortiere(v);
+                  if (erroreRuolo) setErroreRuolo(null);
+                }}
+                disabled={salvataggioRuolo}
+              />
+
+              {!editCondomino && editPortiere && invitoAzioni.unitaId ? (
+                <Text style={[textStyle('secondary', breakpoint), styles.testoMuted]}>
+                  Passando a solo Portiere verrà chiuso il collegamento residente all’unità associata in questo condominio.
+                </Text>
+              ) : null}
+
+              {editCondomino && !invitoAzioni.unitaId ? (
+                <Text style={[textStyle('secondary', breakpoint), styles.testoMuted]}>
+                  Nessuna unità associata al momento: potrai collegarla in seguito dalla sezione Struttura.
+                </Text>
+              ) : null}
+            </View>
+          ) : (
+            <View style={styles.azioniModale}>
+              {invitoAzioni.nomeCognome ? (
+                <View style={styles.rigaDettaglioModale}>
+                  <Text style={styles.testoSecondario}>Utente</Text>
+                  <Text style={styles.testoValore}>{invitoAzioni.nomeCognome}</Text>
+                </View>
+              ) : null}
+              <View style={styles.rigaDettaglioModale}>
+                <Text style={styles.testoSecondario}>Ruolo</Text>
+                <Badge
+                  status={
+                    invitoAzioni.ruoloCodice === 'PORTIERE' && !invitoAzioni.flagPortiere
+                      ? 'neutral'
+                      : 'info'
+                  }
+                  label={invitoAzioni.ruoloEtichetta}
+                />
+              </View>
+              <View style={styles.rigaDettaglioModale}>
+                <Text style={styles.testoSecondario}>Unità associata</Text>
+                <Text style={styles.testoSecondario}>{invitoAzioni.unitaEtichetta}</Text>
+              </View>
+              <View style={styles.rigaDettaglioModale}>
+                <Text style={styles.testoSecondario}>Stato</Text>
+                <Badge status={invitoAzioni.statoBadge} />
+              </View>
+
+              {invitoAzioni.stato === 'IN_ATTESA' ? (
+                <>
+                  <Button
+                    fullWidth
+                    variant="secondary"
+                    label="Sollecita"
+                    icon="refresh-cw"
+                    loading={azioneInCorsoId === `${invitoAzioni.token}-sollecita`}
+                    disabled={!!azioneInCorsoId}
+                    onPress={() => {
+                      const inv = invitoAzioni;
+                      chiudiDettaglioInvito();
+                      void gestisciSollecita(inv);
+                    }}
+                  />
+                  <Button
+                    fullWidth
+                    variant="destructive"
+                    label="Revoca"
+                    icon="trash-2"
+                    disabled={!!azioneInCorsoId}
+                    onPress={() => {
+                      const inv = invitoAzioni;
+                      chiudiDettaglioInvito();
+                      setInvitoDaRevocare(inv);
+                    }}
+                  />
+                </>
+              ) : invitoAzioni.stato === 'SCADUTO' ? (
                 <Button
                   fullWidth
                   variant="secondary"
-                  label="Sollecita"
+                  label="Rinnova invito"
                   icon="refresh-cw"
-                  loading={azioneInCorsoId === `${invitoAzioni.token}-sollecita`}
+                  loading={azioneInCorsoId === `${invitoAzioni.token}-rinnova`}
                   disabled={!!azioneInCorsoId}
                   onPress={() => {
                     const inv = invitoAzioni;
-                    setInvitoAzioni(null);
-                    void gestisciSollecita(inv);
+                    chiudiDettaglioInvito();
+                    void gestisciRinnova(inv);
                   }}
                 />
-                <Button
-                  fullWidth
-                  variant="destructive"
-                  label="Revoca"
-                  icon="trash-2"
-                  disabled={!!azioneInCorsoId}
-                  onPress={() => {
-                    const inv = invitoAzioni;
-                    setInvitoAzioni(null);
-                    setInvitoDaRevocare(inv);
-                  }}
-                />
-              </>
-            ) : invitoAzioni.stato === 'SCADUTO' ? (
-              <Button
-                fullWidth
-                variant="secondary"
-                label="Rinnova invito"
-                icon="refresh-cw"
-                loading={azioneInCorsoId === `${invitoAzioni.token}-rinnova`}
-                disabled={!!azioneInCorsoId}
-                onPress={() => {
-                  const inv = invitoAzioni;
-                  setInvitoAzioni(null);
-                  void gestisciRinnova(inv);
-                }}
-              />
-            ) : (
-              <Text style={styles.testoMuted}>
-                Nessuna azione disponibile per questo invito.
-              </Text>
-            )}
-          </View>
+              ) : null}
+            </View>
+          )
         ) : null}
       </Modal>
 
@@ -520,6 +707,10 @@ const styles = StyleSheet.create({
   },
   testoSecondario: {
     color: colors.text.primary,
+  },
+  testoValore: {
+    color: colors.text.primary,
+    fontWeight: '600',
   },
   testoData: {
     color: colors.text.secondary,

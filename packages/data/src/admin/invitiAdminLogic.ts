@@ -43,6 +43,8 @@ export interface InvitoPendenteRaw {
 export interface RigaInvitoAdminView {
   token: string;
   email: string;
+  utenteId?: string | null;
+  nomeCognome?: string | null;
   ruoloCodice: RuoloInvitabileAdmin;
   flagPortiere: boolean;
   ruoloEtichetta: string;
@@ -183,6 +185,30 @@ export function etichettaRuoloInvitoAdmin(ruoloCodice: string, flagPortiere: boo
     return 'Amministratore';
   }
   return ruoloCodice;
+}
+
+export function flagsDaRuoloInvito(
+  ruoloCodice: RuoloInvitabileAdmin | string,
+  flagPortiere: boolean,
+): { condomino: boolean; portiere: boolean } {
+  if (ruoloCodice === 'CONDOMINO') {
+    return { condomino: true, portiere: Boolean(flagPortiere) };
+  }
+  if (ruoloCodice === 'PORTIERE') {
+    return { condomino: false, portiere: true };
+  }
+  return { condomino: false, portiere: false };
+}
+
+export function ruoloInvitoDaFlags(
+  condomino: boolean,
+  portiere: boolean,
+): { ruoloCodice: 'CONDOMINO' | 'PORTIERE'; flagPortiere: boolean } | null {
+  if (!condomino && !portiere) return null;
+  return {
+    ruoloCodice: condomino ? 'CONDOMINO' : 'PORTIERE',
+    flagPortiere: condomino && portiere,
+  };
 }
 
 export function trasformaInvitoRawInView(

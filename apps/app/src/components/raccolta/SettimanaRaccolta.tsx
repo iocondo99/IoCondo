@@ -113,6 +113,15 @@ export function SettimanaRaccolta({
               </Text>
               {g.relativo ? (
                 <Text style={[textStyle('support', breakpoint), styles.giornoRelativo]}>{g.relativo}</Text>
+              ) : isDesktop ? (
+                <Text
+                  aria-hidden
+                  accessibilityElementsHidden
+                  importantForAccessibility="no"
+                  style={[textStyle('support', breakpoint), styles.giornoRelativoSegnaposto]}
+                >
+                  {'\u00A0'}
+                </Text>
               ) : null}
             </View>
             <View style={styles.giornoBidoni}>
@@ -160,6 +169,7 @@ const styles = StyleSheet.create({
   giornoTestaRiga: { width: 96, paddingTop: space[1] },
   giornoNome: { color: colors.brand.navy },
   giornoRelativo: { color: colors.text.secondary },
+  giornoRelativoSegnaposto: { opacity: 0 },
   giornoBidoni: { flex: 1, minWidth: 0, gap: space[2] },
   nessuno: { color: colors.text.muted, paddingVertical: space[2] },
   bidone: { alignSelf: 'stretch', minWidth: 0, borderLeftWidth: 4, borderRadius: radii.control, paddingVertical: space[2], paddingHorizontal: space[3], gap: 2 },
