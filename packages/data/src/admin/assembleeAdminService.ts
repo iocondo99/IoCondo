@@ -5,7 +5,7 @@ import {
 } from '../assemblee/assembleeLogic.ts';
 import { BUCKET_DOCUMENTI_CONDOMINIO } from '../documenti/documentiLogic.ts';
 import {
-  inserisciNotificheInAppSeAssenti,
+  inserisciNotificheInApp,
   risolviDestinatariResidentiCondominio,
 } from '../profilo/destinatariNotifiche.ts';
 import {
@@ -482,6 +482,7 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
 
     /**
      * Aggiorna lo stato dell'assemblea (BOZZA -> CONVOCATA -> IN_CORSO -> CONCLUSA).
+     * La notifica di convocazione ai residenti viene generata lato DB da `trg_notifica_assemblea`.
      */
     async aggiornaStatoAssemblea(
       assembleaId: string,
@@ -494,48 +495,6 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
             .update({ stato, updated_at: new Date().toISOString() })
             .eq('id', assembleaId),
         );
-
-        // Fallback non bloccante per ambienti senza trigger `trg_notifica_assemblea`
-        if (stato === 'CONVOCATA') {
-          try {
-            const { data: ass } = await db
-              .from('assemblee_testata')
-              .select('*')
-              .eq('id', assembleaId)
-              .maybeSingle();
-            if (ass?.condominio_id) {
-              const assRow = ass as {
-                condominio_id: string;
-                tipo: TipoAssembleaAdmin;
-                data: string;
-                luogo: string | null;
-                titolo?: string | null;
-              };
-              const info = estraiTitoloELuogoAssemblea({
-                tipo: assRow.tipo,
-                luogo: assRow.luogo,
-                titoloColonna: assRow.titolo,
-              });
-              const dataFormattata = new Date(assRow.data).toLocaleDateString('it-IT');
-              const userIds = await risolviDestinatariResidentiCondominio(db, {
-                condominioId: assRow.condominio_id,
-              });
-              await inserisciNotificheInAppSeAssenti(db, {
-                condominioId: assRow.condominio_id,
-                userIds,
-                titolo: 'Assemblea convocata',
-                corpo: `${info.titolo} — Convocazione del ${dataFormattata}`,
-                tipo: 'ASSEMBLEA',
-                riferimentoTabella: 'assemblee_testata',
-                riferimentoId: assembleaId,
-                chiaveTitoloDedup: 'Assemblea convocata',
-              });
-            }
-          } catch {
-            // Non blocca l'aggiornamento stato principale
-          }
-        }
-
         return { ok: true };
       } catch (err: any) {
         return { ok: false, errore: err.message || 'Errore aggiornamento stato assemblea' };
@@ -822,7 +781,7 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
           return { ok: true, inviate: 0 };
         }
 
-        const inviate = await inserisciNotificheInAppSeAssenti(db, {
+        const inviate = await inserisciNotificheInApp(db, {
           condominioId,
           userIds,
           titolo: 'Verbale assemblea disponibile',
@@ -830,7 +789,6 @@ export function createAssembleeAdminService(db: TypedSupabaseClient) {
           tipo: 'ASSEMBLEA',
           riferimentoTabella: 'assemblee_testata',
           riferimentoId: assembleaId,
-          chiaveTitoloDedup: 'Verbale assemblea disponibile',
         });
 
         return { ok: true, inviate };

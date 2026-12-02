@@ -361,7 +361,7 @@ async function preparaRigheComunicazione(params: {
 
   const { data: post } = await db
     .from('bacheca_post')
-    .select('id, condominio_id, palazzo_id, autore_id, titolo, corpo, palazzi(nome_identificativo)')
+    .select('id, condominio_id, palazzo_id, autore_id, titolo, corpo, data_pubblicazione, palazzi(nome_identificativo)')
     .eq('id', postId)
     .eq('condominio_id', condominioId)
     .maybeSingle();
@@ -388,6 +388,7 @@ async function preparaRigheComunicazione(params: {
         titolo: post.titolo,
         corpo: post.corpo,
         ambitoLabel,
+        dataPubblicazione: post.data_pubblicazione,
       },
       mittente,
     );

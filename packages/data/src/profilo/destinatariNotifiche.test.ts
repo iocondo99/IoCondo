@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import type { TypedSupabaseClient } from '@iocondo/supabase-client';
 import { createAssembleeAdminService } from '../admin/assembleeAdminService.ts';
 import {
-  inserisciNotificheInAppSeAssenti,
+  inserisciNotificheInApp,
   risolviDestinatariResidentiCondominio,
 } from './destinatariNotifiche.ts';
 
@@ -144,33 +144,22 @@ describe('destinatariNotifiche + assembleeAdminService notifiche', () => {
     assert.deepEqual(soloPalazzo1.sort(), ['u-portiere']);
   });
 
-  it('inserisciNotificheInAppSeAssenti deduplica sullo stesso evento ma consente titoli diversi sullo stesso riferimento', async () => {
-    const { db, state } = creaMockDb({
-      notifiche: [
-        {
-          id: 'n-1',
-          utente_id: 'u-1',
-          condominio_id: 'c1',
-          titolo: 'Assemblea convocata',
-          riferimento_tabella: 'assemblee_testata',
-          riferimento_id: 'ass-1',
-        },
-      ],
-    });
+  it('inserisciNotificheInApp inserisce le notifiche per i destinatari indicati e gestisce liste vuote', async () => {
+    const { db, state } = creaMockDb();
 
-    const inseriteConvoca = await inserisciNotificheInAppSeAssenti(db, {
+    const inseriteVuote = await inserisciNotificheInApp(db, {
       condominioId: 'c1',
-      userIds: ['u-1', 'u-2'],
-      titolo: 'Assemblea convocata',
-      corpo: 'Convocazione',
+      userIds: [],
+      titolo: 'Verbale assemblea disponibile',
+      corpo: 'Verbale disponibile',
       tipo: 'ASSEMBLEA',
       riferimentoTabella: 'assemblee_testata',
       riferimentoId: 'ass-1',
-      chiaveTitoloDedup: 'Assemblea convocata',
     });
-    assert.equal(inseriteConvoca, 1);
+    assert.equal(inseriteVuote, 0);
+    assert.equal(state.notifiche.length, 0);
 
-    const inseriteVerbale = await inserisciNotificheInAppSeAssenti(db, {
+    const inseriteVerbale = await inserisciNotificheInApp(db, {
       condominioId: 'c1',
       userIds: ['u-1', 'u-2'],
       titolo: 'Verbale assemblea disponibile',
@@ -178,13 +167,12 @@ describe('destinatariNotifiche + assembleeAdminService notifiche', () => {
       tipo: 'ASSEMBLEA',
       riferimentoTabella: 'assemblee_testata',
       riferimentoId: 'ass-1',
-      chiaveTitoloDedup: 'Verbale assemblea disponibile',
     });
     assert.equal(inseriteVerbale, 2);
-    assert.equal(state.notifiche.length, 4);
+    assert.equal(state.notifiche.length, 2);
   });
 
-  it('assembleeAdminService notifica condòmini e portiere su convocazione e verbale con riferimento assemblee_testata', async () => {
+  it('assembleeAdminService delega la convocazione al trigger DB e notifica chiusura verbale a condòmini e portiere', async () => {
     const { db, state } = creaMockDb({
       condomini: [{ id: 'c1', admin_id: 'u-admin' }],
       palazzi: [{ id: 'p1', condominio_id: 'c1' }],
@@ -207,8 +195,14 @@ describe('destinatariNotifiche + assembleeAdminService notifiche', () => {
     });
 
     const svc = createAssembleeAdminService(db);
+    // La convocazione è notificata dal trigger DB `trg_notifica_assemblea`: nessun insert client per evitare duplicati sotto RLS
     const esitoConvoca = await svc.aggiornaStatoAssemblea('ass-100', 'CONVOCATA');
     assert.equal(esitoConvoca.ok, true);
+    assert.equal(state.notifiche.length, 0);
+
+    const esitoVerbale = await svc.notificaChiusuraAssemblea('c1', 'ass-100', 'Assemblea Bilancio 2026');
+    assert.equal(esitoVerbale.ok, true);
+    assert.equal(esitoVerbale.inviate, 2);
     assert.equal(state.notifiche.length, 2);
     assert.deepEqual(
       state.notifiche.map((n) => n.utente_id).sort(),
@@ -217,10 +211,5 @@ describe('destinatariNotifiche + assembleeAdminService notifiche', () => {
     assert.equal(state.notifiche[0]?.riferimento_tabella, 'assemblee_testata');
     assert.equal(state.notifiche[0]?.riferimento_id, 'ass-100');
     assert.match(String(state.notifiche[0]?.corpo), /Assemblea Bilancio 2026/);
-
-    const esitoVerbale = await svc.notificaChiusuraAssemblea('c1', 'ass-100', 'Assemblea Bilancio 2026');
-    assert.equal(esitoVerbale.ok, true);
-    assert.equal(esitoVerbale.inviate, 2);
-    assert.equal(state.notifiche.length, 4);
   });
 });

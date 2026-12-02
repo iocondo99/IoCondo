@@ -26,7 +26,7 @@ test('nota o messaggio su ticket_messaggi porta al dettaglio segnalazione/manute
   assert.equal(destinazioneNotifica(n, 'ADMIN'), `/admin/manutenzione?dettaglioId=${ID}`);
 });
 
-test('raccolta differenziata e pacchi portineria puntano alle rispettive sezioni', () => {
+test('raccolta differenziata, documenti e pacchi portineria puntano alle rispettive sezioni', () => {
   const nRaccolta = {
     tipo: 'RACCOLTA_DIFFERENZIATA',
     riferimento_tabella: 'raccolta_differenziata',
@@ -34,6 +34,14 @@ test('raccolta differenziata e pacchi portineria puntano alle rispettive sezioni
   };
   assert.equal(destinazioneNotifica(nRaccolta, 'RESIDENTE'), '/raccolta-differenziata');
   assert.equal(destinazioneNotifica(nRaccolta, 'ADMIN'), '/admin/raccolta-differenziata');
+
+  const nDocumento = {
+    tipo: 'DOCUMENTO',
+    riferimento_tabella: 'documenti_metadata',
+    riferimento_id: ID,
+  };
+  assert.equal(destinazioneNotifica(nDocumento, 'RESIDENTE'), `/documenti/${ID}`);
+  assert.equal(destinazioneNotifica(nDocumento, 'ADMIN'), `/admin/documenti?dettaglioId=${ID}`);
 
   const nPacco = {
     tipo: 'PORTINERIA_PACCO',

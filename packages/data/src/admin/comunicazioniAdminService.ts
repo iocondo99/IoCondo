@@ -1,10 +1,6 @@
 import { assertOk, unwrap, type TypedSupabaseClient } from '@iocondo/supabase-client';
 import type { TablesInsert, TablesUpdate } from '@iocondo/shared-types';
 import {
-  inserisciNotificheInAppSeAssenti,
-  risolviDestinatariResidentiCondominio,
-} from '../profilo/destinatariNotifiche.ts';
-import {
   trasformaComunicazioneRawInView,
   type ComunicazioneAdminRaw,
   type ComunicazioneAdminView,
@@ -73,8 +69,8 @@ export function createComunicazioniAdminService(db: TypedSupabaseClient) {
     },
 
     /**
-     * Creazione nuova comunicazione su `bacheca_post` e generazione automatica
-     * delle notifiche per i condòmini destinatari.
+     * Creazione nuova comunicazione su `bacheca_post`.
+     * Le notifiche in-app verso condòmini e portiere vengono generate dal trigger DB `trg_notifica_bacheca_post`.
      */
     async create(input: NuovaComunicazioneAdminInput): Promise<{ id: string }> {
       const payload: TablesInsert<'bacheca_post'> = {
@@ -90,22 +86,7 @@ export function createComunicazioniAdminService(db: TypedSupabaseClient) {
       const creato = unwrap(
         await db.from('bacheca_post').insert(payload).select('id').single(),
       );
-      const postId = creato.id;
-
-      // Generazione notifiche per i condòmini destinatari
-      try {
-        await generaNotificheDestinatari(db, {
-          condominioId: input.condominioId,
-          palazzoId: input.palazzoId || null,
-          postId,
-          titolo: input.titolo.trim(),
-          autoreId: input.autoreId || null,
-        });
-      } catch (err) {
-        console.warn('Avviso: generazione notifiche condòmini completata con eccezione non bloccante:', err);
-      }
-
-      return { id: postId };
+      return { id: creato.id };
     },
 
     /**
@@ -148,35 +129,3 @@ export function createComunicazioniAdminService(db: TypedSupabaseClient) {
 }
 
 export type ComunicazioniAdminService = ReturnType<typeof createComunicazioniAdminService>;
-
-/**
- * Individua gli utenti destinatari residenti/portieri (esclusi Admin e autore) e genera
- * le righe in `notifiche` solo se non già create dal trigger DB `trg_notifica_bacheca_post`.
- */
-async function generaNotificheDestinatari(
-  db: TypedSupabaseClient,
-  params: {
-    condominioId: string;
-    palazzoId: string | null;
-    postId: string;
-    titolo: string;
-    autoreId: string | null;
-  },
-): Promise<void> {
-  const userIds = await risolviDestinatariResidentiCondominio(db, {
-    condominioId: params.condominioId,
-    palazzoId: params.palazzoId,
-    escludiUtenteId: params.autoreId,
-  });
-
-  await inserisciNotificheInAppSeAssenti(db, {
-    condominioId: params.condominioId,
-    userIds,
-    titolo: 'Nuova comunicazione in bacheca',
-    corpo: params.titolo,
-    tipo: 'COMUNICAZIONE',
-    riferimentoTabella: 'bacheca_post',
-    riferimentoId: params.postId,
-    chiaveTitoloDedup: 'Nuova comunicazione in bacheca',
-  });
-}

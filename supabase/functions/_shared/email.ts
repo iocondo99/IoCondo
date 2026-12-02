@@ -323,41 +323,60 @@ export function generaTemplateComunicazioneImportante(
     titolo: string;
     corpo?: string | null;
     ambitoLabel: string;
+    dataPubblicazione?: string | null;
   },
   mittente: MittenteAmministratore,
 ): EmailRenderizzata {
   const saluto = dati.destinatarioNome?.trim()
     ? `Gentile ${dati.destinatarioNome.trim()},`
     : 'Gentile Condòmino,';
-  const oggetto = `[Importante] ${dati.titolo} - ${dati.condominioNome}`;
-  const corpoPulito = dati.corpo?.trim() || 'Consulta i dettagli della comunicazione nell’app IoCondo.';
+  const titoloPulito = dati.titolo.trim() || 'Avviso condominiale';
+  const oggetto = stripHeaderControl(
+    `Nuova comunicazione importante: ${titoloPulito} - ${dati.condominioNome}`,
+  );
+  const corpoPulito =
+    dati.corpo?.trim() || "Consulta i dettagli della comunicazione nell'app IoCondo.";
+  const corpoHtml = escapeHtml(corpoPulito).replace(/\r?\n/g, '<br>');
+  const dataPubb = dati.dataPubblicazione ? formattaDataOraIt(dati.dataPubblicazione) : null;
 
   const contenutoHtml = `
     <p style="margin:0 0 12px 0;">${escapeHtml(saluto)}</p>
-    <p style="margin:0 0 12px 0;color:#475569;font-size:14px;">Ambito: <strong>${escapeHtml(dati.ambitoLabel)}</strong></p>
-    <h2 style="margin:0 0 12px 0;font-size:18px;color:#0D3B66;">${escapeHtml(dati.titolo)}</h2>
-    <div style="padding:16px;background-color:#F8FAFC;border-left:4px solid #0EA5E9;border-radius:6px;margin-bottom:16px;white-space:pre-line;">
-      ${escapeHtml(corpoPulito)}
-    </div>
+    <p style="margin:0 0 16px 0;">l'amministratore ha pubblicato una <strong>nuova comunicazione importante</strong> nella bacheca del condominio <strong>${escapeHtml(dati.condominioNome)}</strong>.</p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background-color:#F8FAFC;border:1px solid #E5E7EB;border-radius:8px;margin-bottom:16px;">
+      <tr><td style="color:#475569;width:36%;">Tipologia</td><td style="font-weight:600;color:#0D3B66;">Comunicazione importante</td></tr>
+      <tr><td style="color:#475569;">Condominio</td><td>${escapeHtml(dati.condominioNome)}</td></tr>
+      <tr><td style="color:#475569;">Destinatari</td><td>${escapeHtml(dati.ambitoLabel)}</td></tr>
+      <tr><td style="color:#475569;">Oggetto avviso</td><td style="font-weight:600;">${escapeHtml(titoloPulito)}</td></tr>
+      ${dataPubb ? `<tr><td style="color:#475569;">Pubblicata il</td><td>${escapeHtml(dataPubb)}</td></tr>` : ''}
+    </table>
+    <p style="margin:0 0 8px 0;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:0.4px;color:#475569;">Messaggio</p>
+    <div style="padding:16px;background-color:#F8FAFC;border:1px solid #E5E7EB;border-left:4px solid #0EA5E9;border-radius:8px;margin-bottom:16px;"><p style="margin:0;color:#0F172A;line-height:1.6;">${corpoHtml}</p></div>
+    <p style="margin:0;color:#475569;font-size:14px;">Puoi rileggere questa comunicazione e tutti gli avvisi nella sezione <strong>Comunicazioni</strong> dell'app IoCondo.</p>
   `;
 
   const footer = costruisciNotaFooter(mittente);
   const textLines = [
     saluto,
     '',
-    `COMUNICAZIONE IMPORTANTE - ${dati.condominioNome} (${dati.ambitoLabel})`,
-    dati.titolo,
+    `L'amministratore ha pubblicato una nuova comunicazione importante per il condominio ${dati.condominioNome}.`,
+    `- Tipologia: Comunicazione importante`,
+    `- Destinatari: ${dati.ambitoLabel}`,
+    `- Oggetto avviso: ${titoloPulito}`,
+    dataPubb ? `- Pubblicata il: ${dataPubb}` : null,
     '',
+    'Messaggio:',
     corpoPulito,
     '',
+    "Puoi rileggere questa comunicazione e tutti gli avvisi nella sezione Comunicazioni dell'app IoCondo.",
+    '',
     footer.text,
-  ];
+  ].filter((l): l is string => l !== null);
 
   return {
     oggetto,
     htmlBody: avvolgiLayoutHtml({
       condominioNome: dati.condominioNome,
-      titoloBanner: 'Comunicazione importante',
+      titoloBanner: 'Nuova comunicazione importante',
       contenutoHtml,
       mittente,
     }),

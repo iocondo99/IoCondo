@@ -56,7 +56,7 @@ export function destinazioneNotifica(notifica: RiferimentoNotifica, vista: Vista
   if (tabella === 'raccolta_differenziata' || tipo === 'RACCOLTA_DIFFERENZIATA') {
     return admin ? '/admin/raccolta-differenziata' : '/raccolta-differenziata';
   }
-  if (tabella === 'documenti' || tipo === 'DOCUMENTO') {
+  if (tabella === 'documenti' || tabella === 'documenti_metadata' || tipo === 'DOCUMENTO') {
     if (admin) return id ? `/admin/documenti?dettaglioId=${id}` : '/admin/documenti';
     return id ? `/documenti/${id}` : '/documenti';
   }

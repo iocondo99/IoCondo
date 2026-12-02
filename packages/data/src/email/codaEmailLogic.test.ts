@@ -110,7 +110,7 @@ test('generaTemplateConvocazioneAssemblea: include convocazioni, luogo e ODG', (
   assert.match(custom.htmlBody, /Rifacimento Facciata 2026/);
 });
 
-test('generaTemplateComunicazioneImportante: include ambito, titolo e corpo', () => {
+test('generaTemplateComunicazioneImportante: include contesto chiaro, destinatari, titolo e corpo', () => {
   const mittente = costruisciMittenteAmministratore({
     nomeCognome: 'Mario Rossi',
     email: 'mario@rossi.it',
@@ -118,14 +118,21 @@ test('generaTemplateComunicazioneImportante: include ambito, titolo e corpo', ()
   const res = generaTemplateComunicazioneImportante(
     {
       condominioNome: 'Condominio Sole',
+      destinatarioNome: 'Luca Bianchi',
       titolo: 'Chiusura acqua programmata',
-      corpo: 'Domani dalle 09:00 alle 12:00.',
+      corpo: 'Domani dalle 09:00 alle 12:00.\nGrazie per la collaborazione.',
       ambitoLabel: 'Palazzo A',
+      dataPubblicazione: '2026-12-01T10:30:00Z',
     },
     mittente,
   );
-  assert.equal(res.oggetto, '[Importante] Chiusura acqua programmata - Condominio Sole');
-  assert.match(res.htmlBody, /Palazzo A/);
+  assert.equal(res.oggetto, 'Nuova comunicazione importante: Chiusura acqua programmata - Condominio Sole');
+  assert.match(res.htmlBody, /Nuova comunicazione importante/);
+  assert.match(res.htmlBody, /Destinatari.*Palazzo A/);
+  assert.match(res.htmlBody, /Oggetto avviso.*Chiusura acqua programmata/);
+  assert.match(res.htmlBody, /Domani dalle 09:00 alle 12:00\.<br>Grazie per la collaborazione\./);
+  assert.match(res.htmlBody, /sezione <strong>Comunicazioni<\/strong>/);
+  assert.match(res.textBody, /nuova comunicazione importante per il condominio Condominio Sole/i);
   assert.match(res.textBody, /Domani dalle 09:00 alle 12:00\./);
 });
 

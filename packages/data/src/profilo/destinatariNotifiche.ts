@@ -107,10 +107,9 @@ export async function risolviDestinatariResidentiCondominio(
 }
 
 /**
- * Inserisce notifiche in `public.notifiche` evitando duplicati qualora un trigger DB
- * abbia già generato le righe per lo stesso riferimento (e titolo opzionale).
+ * Inserisce notifiche in `public.notifiche` per azioni esplicite avviate dall'amministratore.
  */
-export async function inserisciNotificheInAppSeAssenti(
+export async function inserisciNotificheInApp(
   db: TypedSupabaseClient,
   params: {
     condominioId: string;
@@ -120,33 +119,11 @@ export async function inserisciNotificheInAppSeAssenti(
     tipo: string;
     riferimentoTabella: string;
     riferimentoId: string;
-    chiaveTitoloDedup?: string;
   },
 ): Promise<number> {
   if (params.userIds.length === 0) return 0;
 
-  const giaNotificati = new Set<string>();
-  for (let i = 0; i < params.userIds.length; i += 150) {
-    const chunkUids = params.userIds.slice(i, i + 150);
-    let q = db
-      .from('notifiche')
-      .select('utente_id')
-      .eq('riferimento_tabella', params.riferimentoTabella)
-      .eq('riferimento_id', params.riferimentoId)
-      .in('utente_id', chunkUids);
-    if (params.chiaveTitoloDedup) {
-      q = q.eq('titolo', params.chiaveTitoloDedup);
-    }
-    const { data: esistenti } = await q;
-    for (const e of esistenti ?? []) {
-      if (e.utente_id) giaNotificati.add(e.utente_id);
-    }
-  }
-
-  const daInserire = params.userIds.filter((uid) => !giaNotificati.has(uid));
-  if (daInserire.length === 0) return 0;
-
-  const righe = daInserire.map((utenteId) => ({
+  const righe = params.userIds.map((utenteId) => ({
     utente_id: utenteId,
     condominio_id: params.condominioId,
     titolo: params.titolo,
