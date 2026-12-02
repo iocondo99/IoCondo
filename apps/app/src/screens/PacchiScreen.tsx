@@ -282,12 +282,6 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
 
   const filtriAttivi = filtroStato !== 'tutti' || ricerca.trim().length > 0;
 
-  const azzeraFiltri = useCallback(() => {
-    setFiltroStato('GIACENZA');
-    setRicerca('');
-    setPagina(1);
-  }, []);
-
   const sortState: SortState | null = useMemo(
     () => ({
       key: colonnaSort,
@@ -317,7 +311,7 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
         mobile: 'detail',
         sortable: true,
         weight: 2,
-        minWidth: 160,
+        minWidth: 150,
       },
       {
         key: 'unita',
@@ -326,7 +320,7 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
         mobile: 'title',
         sortable: true,
         weight: 3,
-        minWidth: 180,
+        minWidth: 165,
       },
       {
         key: 'stato',
@@ -341,8 +335,8 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
         },
         mobile: 'status',
         sortable: true,
-        weight: 2,
-        minWidth: 160,
+        weight: 1,
+        minWidth: 145,
       },
       {
         key: 'ritiro',
@@ -355,7 +349,9 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
           }
           return '—';
         },
-        minWidth: 180,
+        mobile: 'detail',
+        weight: 2,
+        minWidth: 155,
         mobileLabel: 'Ritiro',
       },
     ];
@@ -364,6 +360,8 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
       cols.push({
         key: 'azione',
         header: 'Azione',
+        interactive: true,
+        mobile: 'detail',
         cell: (p) => {
           if (p.stato === 'GIACENZA') {
             return (
@@ -377,7 +375,8 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
           }
           return <Text style={styles.cellaRitirato}>Consegnato</Text>;
         },
-        minWidth: 140,
+        weight: 1,
+        minWidth: 196,
         mobileLabel: 'Azione',
       });
     }
@@ -514,13 +513,6 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
               : isPortiereOAdmin
                 ? 'Non ci sono pacchi registrati. Quando arriva un pacco in portineria, usa il pulsante in alto per registrarlo.'
                 : 'Al momento non risultano pacchi in giacenza o ritirati per la tua unità.',
-            action: filtriAttivi
-              ? {
-                  label: 'Azzera filtri',
-                  icon: 'refresh-cw',
-                  onPress: azzeraFiltri,
-                }
-              : undefined,
           }}
         />
       </Card>

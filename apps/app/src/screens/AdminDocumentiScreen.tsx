@@ -59,6 +59,8 @@ import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useProfilo } from '@/context/ProfiloContext';
 import { services } from '@/services';
 
+const OPZIONE_CREA_CARTELLA = '__CREA_CARTELLA__';
+
 const OPZIONI_RISERVATEZZA_CHIPS: readonly FilterOption[] = [
   { value: 'pubblici', label: 'Condominio' },
   { value: 'riservati', label: 'Riservati per unità' },
@@ -132,6 +134,7 @@ function AdminDocumentiContenuto() {
 
   // Modale Nuova Cartella
   const [modaleNuovaCartellaAperta, setModaleNuovaCartellaAperta] = useState(false);
+  const [tornaACaricaDopoCartella, setTornaACaricaDopoCartella] = useState(false);
   const [nomeCartellaInput, setNomeCartellaInput] = useState('');
   const [erroreNomeCartella, setErroreNomeCartella] = useState<string | undefined>(undefined);
   const [creazioneCartellaInCorso, setCreazioneCartellaInCorso] = useState(false);
@@ -171,9 +174,11 @@ function AdminDocumentiContenuto() {
       setDocumenti(listaDoc);
       setUnitaDisponibili(listaUnita);
 
-      if (listaCartelle.length > 0 && !cartellaDestinazioneId) {
-        setCartellaDestinazioneId(listaCartelle[0]?.id || '');
-      }
+      setCartellaDestinazioneId((attuale) => {
+        if (listaCartelle.length === 0) return '';
+        if (attuale && listaCartelle.some((c) => c.id === attuale)) return attuale;
+        return listaCartelle[0]?.id || '';
+      });
     } catch (err) {
       console.error('Errore caricamento documenti admin:', err);
       setErrore(true);
@@ -184,7 +189,7 @@ function AdminDocumentiContenuto() {
     } finally {
       setCaricamento(false);
     }
-  }, [condominio?.id, cartellaDestinazioneId, toast]);
+  }, [condominio?.id, toast]);
 
   useEffect(() => {
     caricaDati();
@@ -245,9 +250,18 @@ function AdminDocumentiContenuto() {
 
   // Gestione Nuova Cartella
   const apriModaleNuovaCartella = () => {
+    setTornaACaricaDopoCartella(false);
     setNomeCartellaInput('');
     setErroreNomeCartella(undefined);
     setModaleNuovaCartellaAperta(true);
+  };
+
+  const chiudiModaleNuovaCartella = () => {
+    setModaleNuovaCartellaAperta(false);
+    if (tornaACaricaDopoCartella) {
+      setTornaACaricaDopoCartella(false);
+      setModaleCaricaAperta(true);
+    }
   };
 
   const confermaCreaCartella = async () => {
@@ -272,7 +286,14 @@ function AdminDocumentiContenuto() {
       setModaleNuovaCartellaAperta(false);
       setNomeCartellaInput('');
       await caricaDati();
-      setCartellaSelezionataId(creata.id);
+      if (tornaACaricaDopoCartella) {
+        setTornaACaricaDopoCartella(false);
+        setCartellaDestinazioneId(creata.id);
+        setErroreUploadModale(null);
+        setModaleCaricaAperta(true);
+      } else {
+        setCartellaSelezionataId(creata.id);
+      }
     } catch (err: any) {
       console.error('Errore creazione cartella:', err);
       setErroreNomeCartella(err?.message || 'Errore durante la creazione della cartella.');
@@ -317,12 +338,28 @@ function AdminDocumentiContenuto() {
     setAmbitoScelto('PUBBLICO');
     setUnitaDestinazioneId('');
     setErroreUploadModale(null);
-    if (cartellaSelezionataId !== 'tutte') {
+    setTornaACaricaDopoCartella(false);
+    if (cartellaSelezionataId !== 'tutte' && cartelle.some((c) => c.id === cartellaSelezionataId)) {
       setCartellaDestinazioneId(cartellaSelezionataId);
     } else if (cartelle.length > 0 && cartelle[0]) {
       setCartellaDestinazioneId(cartelle[0].id);
+    } else {
+      setCartellaDestinazioneId('');
     }
     setModaleCaricaAperta(true);
+  };
+
+  const handleSelezionaCartellaDestinazione = (valore: string) => {
+    if (valore === OPZIONE_CREA_CARTELLA) {
+      setModaleCaricaAperta(false);
+      setTornaACaricaDopoCartella(true);
+      setNomeCartellaInput('');
+      setErroreNomeCartella(undefined);
+      setModaleNuovaCartellaAperta(true);
+      return;
+    }
+    setCartellaDestinazioneId(valore);
+    if (erroreUploadModale) setErroreUploadModale(null);
   };
 
   const handleFilesSelected = (files: PickedFile[]) => {
@@ -468,13 +505,15 @@ function AdminDocumentiContenuto() {
     }
   };
 
-  // Opzioni per menù a tendina Select Cartelle
+  // Opzioni per menù a tendina Select Cartelle (prima voce sempre "Crea cartella")
   const opzioniCartelleSelect: SelectOption[] = useMemo(
-    () =>
-      cartelle.map((c) => ({
+    () => [
+      { value: OPZIONE_CREA_CARTELLA, label: 'Crea cartella' },
+      ...cartelle.map((c) => ({
         value: c.id,
         label: c.nomeCartella,
       })),
+    ],
     [cartelle],
   );
 
@@ -804,14 +843,14 @@ function AdminDocumentiContenuto() {
       <Modal
         visible={modaleNuovaCartellaAperta}
         title="Nuova cartella"
-        onClose={() => setModaleNuovaCartellaAperta(false)}
+        onClose={chiudiModaleNuovaCartella}
         initialFocusRef={nomeCartellaInputRef}
         actions={
           <ModalActions>
             <Button
               variant="secondary"
               label="Annulla"
-              onPress={() => setModaleNuovaCartellaAperta(false)}
+              onPress={chiudiModaleNuovaCartella}
               disabled={creazioneCartellaInCorso}
             />
             <Button
@@ -873,19 +912,16 @@ function AdminDocumentiContenuto() {
           </Text>
 
           {/* Selettore Cartella di destinazione */}
-          {opzioniCartelleSelect.length > 0 ? (
-            <Select
-              label="Cartella di destinazione *"
-              value={cartellaDestinazioneId}
-              options={opzioniCartelleSelect}
-              onChange={setCartellaDestinazioneId}
-              disabled={uploadInCorso}
-            />
-          ) : (
-            <Text style={styles.messaggioNessunaCartella}>
-              Nessuna cartella disponibile. Verrà creata una cartella predefinita o creane una da "Nuova cartella".
-            </Text>
-          )}
+          <Select
+            label="Cartella di destinazione *"
+            placeholder="Seleziona o crea una cartella..."
+            value={cartellaDestinazioneId}
+            options={opzioniCartelleSelect}
+            onChange={handleSelezionaCartellaDestinazione}
+            searchable={cartelle.length > 0}
+            error={!cartellaDestinazioneId && erroreUploadModale ? erroreUploadModale : undefined}
+            disabled={uploadInCorso}
+          />
 
           {/* Area Drag & Drop / Selezione File */}
           <FileUpload
@@ -913,7 +949,7 @@ function AdminDocumentiContenuto() {
             ]}
             maxSizeBytes={50 * 1024 * 1024}
             multiple={false}
-            error={erroreUploadModale || undefined}
+            error={cartellaDestinazioneId && erroreUploadModale ? erroreUploadModale : undefined}
             disabled={uploadInCorso}
           />
 
@@ -1314,10 +1350,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.text.secondary,
     marginBottom: space[2],
-  },
-  messaggioNessunaCartella: {
-    fontSize: 13,
-    color: colors.text.secondary,
   },
   sezionePrivacy: {
     gap: space[2],

@@ -201,7 +201,6 @@ function DocumentiContenuto() {
       <PageHeader
         title="Documenti"
         subtitle={sottotitoloDocumenti(condominio?.nome)}
-        action={{ label: 'Aggiorna', icon: 'refresh-cw', onPress: ricarica, loading: caricamento }}
       />
 
       <View style={styles.schede}>
