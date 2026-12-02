@@ -400,7 +400,7 @@ describe('Sicurezza — Isolamento ruoli e multi-tenant lato logica/servizi', ()
     });
     assert.equal(vociCond.some((v) => v.route.startsWith('/admin')), false);
     assert.equal(vociCond.some((v) => v.route.startsWith('/superadmin')), false);
-    assert.equal(vociCond.some((v) => v.id === 'pacchi'), false);
+    assert.equal(vociCond.some((v) => v.id === 'pacchi'), true);
 
     const vociPortiereSolo = vociDi({
       vista: 'RESIDENTE',

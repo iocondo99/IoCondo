@@ -36,7 +36,7 @@ export function RuoliResidenteCheckboxes({
         checked={portiere}
         onChange={onChangePortiere}
         label="Portiere"
-        helperText="Se selezioni entrambi i ruoli l'utente avrà anche 'Le mie rate' e il 'Registro pacchi'."
+        helperText="Se selezioni entrambi i ruoli l'utente avrà anche 'Le mie rate' e la gestione del 'Registro pacchi'."
         disabled={disabled}
       />
     </View>

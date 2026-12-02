@@ -48,7 +48,7 @@ const ADMIN: readonly INavVoce[] = [
 
 /**
  * Condòmino e portiere nella stessa navigazione. Spese e Pagamenti solo a chi è condòmino (un portiere non
- * ha accesso contabile); Registro pacchi solo al portiere; Segnalazioni a entrambi; Fornitori mai.
+ * ha accesso contabile); Segnalazioni e Registro pacchi a entrambi (sola lettura per il condòmino); Fornitori mai.
  */
 function residente({ ruoli, moduli }: ContestoNavigazione): INavVoce[] {
   const condomino = ruoli.has('CONDOMINO');
@@ -63,7 +63,7 @@ function residente({ ruoli, moduli }: ContestoNavigazione): INavVoce[] {
     (condomino || portiere) && moduli.abilita_prenotazioni && voce('prenotazioni', 'Spazi comuni', 'calendar-plus', '/prenotazioni'),
     moduli.abilita_raccolta_differenziata !== false && voce('raccolta-differenziata', 'Raccolta differenziata', 'calendar-days', '/raccolta-differenziata'),
     (condomino || portiere) && moduli.abilita_ticket && voce('segnalazioni', 'Segnalazioni', 'wrench', '/segnalazioni'),
-    portiere && moduli.abilita_pacchi && voce('pacchi', 'Registro pacchi', 'package', '/pacchi'),
+    (condomino || portiere) && moduli.abilita_pacchi && voce('pacchi', 'Registro pacchi', 'package', '/pacchi'),
     voce('impostazioni', 'Impostazioni', 'settings', '/impostazioni'),
     voce('assistenza', 'Assistenza', 'circle-help', '/assistenza'),
   ];

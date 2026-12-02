@@ -11,10 +11,10 @@ const residente = (ruoli: Array<'CONDOMINO' | 'PORTIERE' | 'ADMIN'>, moduli = tu
   moduli,
 });
 
-test('condòmino: voci complete, senza Fornitori né voci del portiere', () => {
+test('condòmino: voci complete incluso Registro pacchi, senza Fornitori', () => {
   const voci = vociDi(residente(['CONDOMINO']));
   assert.deepEqual(ids(voci), [
-    'home', 'spese', 'pagamenti', 'documenti', 'comunicazioni', 'assemblee', 'prenotazioni', 'raccolta-differenziata', 'segnalazioni', 'impostazioni', 'assistenza',
+    'home', 'spese', 'pagamenti', 'documenti', 'comunicazioni', 'assemblee', 'prenotazioni', 'raccolta-differenziata', 'segnalazioni', 'pacchi', 'impostazioni', 'assistenza',
   ]);
   assert.ok(!ids(voci).includes('fornitori'));
 });
@@ -90,14 +90,14 @@ test('barra mobile: ricalcolo quando spese e comunicazioni sono spente', () => {
   assert.ok(!barra.map((v) => v.id).includes('spese'));
   assert.ok(!barra.map((v) => v.id).includes('comunicazioni'));
   assert.equal(barra.length, 4);
-  assert.deepEqual(barra.map((v) => v.id), ['home', 'pagamenti', 'documenti', 'segnalazioni']);
+  assert.deepEqual(barra.map((v) => v.id), ['home', 'documenti', 'segnalazioni', 'pacchi']);
 });
 
 test('barra mobile: Home, Spese, Documenti, Messaggi e il resto in "Altro"', () => {
   const voci = vociDi(residente(['CONDOMINO']));
   const { barra, altre } = navigazioneMobile(voci, 'RESIDENTE');
   assert.deepEqual(barra.map((v) => v.label), ['Home', 'Spese', 'Documenti', 'Messaggi']);
-  assert.deepEqual(ids(altre), ['pagamenti', 'assemblee', 'prenotazioni', 'raccolta-differenziata', 'segnalazioni', 'impostazioni', 'assistenza']);
+  assert.deepEqual(ids(altre), ['pagamenti', 'assemblee', 'prenotazioni', 'raccolta-differenziata', 'segnalazioni', 'pacchi', 'impostazioni', 'assistenza']);
   assert.equal(barra.length + altre.length, voci.length);
 });
 

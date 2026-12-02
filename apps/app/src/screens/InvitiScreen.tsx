@@ -212,7 +212,7 @@ function InvitiContenuto() {
               checked={portiere}
               onChange={setPortiere}
               label="È anche portiere"
-              helperText="Vedrà anche il registro pacchi e i ticket delle aree comuni."
+              helperText="Vedrà anche i ticket delle aree comuni e potrà gestire il registro pacchi."
               disabled={occupato}
             />
           ) : null}

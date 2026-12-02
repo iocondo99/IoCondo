@@ -455,7 +455,7 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
             tile="navy"
             title="Totale pacchi"
             value={pronto ? String(statistiche.totale) : '—'}
-            description="Nel registro condominiale"
+            description={isPortiereOAdmin ? 'Nel registro condominiale' : 'Per le tue unità'}
             loading={caricamento}
           />
         </View>
@@ -464,7 +464,7 @@ function PacchiContenuto({ isPortiereOAdmin }: PacchiContenutoProps) {
       {/* Tabella / Elenco responsive */}
       <Card>
         <ResponsiveDataView
-          label="Registro pacchi del condominio"
+          label={isPortiereOAdmin ? 'Registro pacchi del condominio' : 'I tuoi pacchi in portineria'}
           columns={colonne}
           rows={paginazione.elementi}
           getRowKey={(p) => p.id}

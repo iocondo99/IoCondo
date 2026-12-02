@@ -97,7 +97,7 @@ export const CATALOGO_MODULI: readonly ModuloInfo[] = [
     chiave: 'abilita_pacchi',
     titolo: 'Registro pacchi in portineria',
     descrizione: 'Permette al portiere di registrare le consegne e ai residenti di verificare le giacenze.',
-    destinatari: ['PORTIERE'],
+    destinatari: ['CONDOMINO', 'PORTIERE'],
     rottaResidente: '/pacchi',
     richiedeMigrazione11: false,
   },
