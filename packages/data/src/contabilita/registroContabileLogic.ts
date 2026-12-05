@@ -1378,6 +1378,8 @@ export interface UnitaCondominioRiparto {
   utenteId?: string | null;
   /** Soggetto contabile referente dell'unità. */
   soggettoId?: string | null;
+  /** Nominativo leggibile del referente per i bollettini. */
+  intestazioneDestinatario?: string | null;
   /** Presenza di conduttore (inquilino) attivo sull'unità per il calcolo del prospetto RC-I2. */
   haConduttoreAttivo?: boolean;
   /** Presenza di usufruttuario attivo sull'unità (RC-I5). */

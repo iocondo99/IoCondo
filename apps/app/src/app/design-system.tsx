@@ -245,7 +245,9 @@ function DesignSystemPage() {
               title="Ultime comunicazioni"
               action={{
                 label: 'Vedi tutte',
-                onPress: () => toast.show({ tone: 'info', message: 'Aperta la lista delle comunicazioni.' }),
+                onPress: () => {
+                  toast.show({ tone: 'info', message: 'Aperta la lista delle comunicazioni.' });
+                },
               }}
             >
               <Text style={[textStyle('body', breakpoint), styles.lead]}>

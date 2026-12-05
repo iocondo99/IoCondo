@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Modal as RNModal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   DatePicker,
@@ -8,6 +8,10 @@ import {
   Button,
   Card,
   Checkbox,
+  ConfirmDialog,
+  Dropdown,
+  EmptyState,
+  FileUpload,
   FilterChips,
   Icon,
   Input,
@@ -22,19 +26,22 @@ import {
   useBreakpoint,
   SearchBar,
   Select,
-  StatCard,
   Tabs,
   Textarea,
   borderWidths,
   colors,
   radii,
   space,
+  tabularNumbers,
   textStyle,
+  touchTarget,
   useToast,
   type BadgeStatus,
   type BreadcrumbItem,
   type DataColumn,
+  type FileUploadItem,
   type FilterOption,
+  type PickedFile,
   type RadioOption,
   type SelectOption,
   type TabItem,
@@ -47,17 +54,25 @@ import type {
   IPreventivo,
   IRataDettaglio,
   IRataTestata,
+  IRipartoSpesa,
   IScadenziarioRecuperoCredito,
   ITabellaMillesimale,
   IVoceSpesaCatalogo,
 } from '@iocondo/shared-types';
 import {
+  calcolaImprontaSha256,
+  calcolaKpiContabiliEsercizio,
+  calcolaScadenzePianoRate,
   euroToCents,
   formattaCentsItaliano,
   formattaDataItaliana,
+  generaCsvTabella,
+  isBollettinoScaduto,
   validaCompletezzaRendiconto,
   VOCI_SPESA_CATALOGO_DEFAULT,
   type AnalisiMorositaCondominioOutput,
+  type AttoDerogaTipo,
+  type CadenzaScadenzeInput,
   type CriterioChiPaga,
   type FondoConSaldoEMovimentiView,
   type FornitoreAdminView,
@@ -65,6 +80,7 @@ import {
   type OpzioneUnitaManutenzione,
   type RiepilogoMorositaSoggetto,
   type RigaRegistroContabileView,
+  type StrutturaAdminData,
   type TagSpesa,
   type VoceScadenziarioRecuperoValutata,
 } from '@iocondo/data';
@@ -77,6 +93,7 @@ type TabKey = 'registro' | 'preventivi' | 'bollettini' | 'morosita' | 'rendicont
 
 type ModaleAttiva =
   | null
+  | 'apri-esercizio'
   | 'registra-spesa'
   | 'storna-movimento'
   | 'modifica-movimento'
@@ -92,6 +109,14 @@ interface VoceScadenziarioRecuperoRow {
   valutazione: VoceScadenziarioRecuperoValutata;
 }
 
+interface VocePreventivoForm {
+  id: string;
+  voceCodice: string;
+  descrizione: string;
+  tabellaMillesimaleId: string;
+  importoEuro: string;
+}
+
 /** Riga selezionata in una tabella: il dettaglio si apre in una modale, senza pulsanti "Azione" in tabella. */
 type DettaglioSelezionato =
   | { tipo: 'movimento'; riga: RigaRegistroContabileView }
@@ -105,7 +130,16 @@ const OPZIONI_FILTRO_REGISTRO: readonly FilterOption[] = [
   { value: 'USCITE', label: 'Spese (-)' },
   { value: 'ENTRATE', label: 'Entrate (+)' },
   { value: 'STRAORDINARIA', label: 'Straordinarie' },
-  { value: 'INCOMPLETI', label: 'Giustificativo incompleto' },
+  { value: 'INCOMPLETI', label: 'Senza allegato' },
+];
+
+const OPZIONI_FILTRO_BOLLETTINI: readonly FilterOption[] = [
+  { value: 'BOZZA', label: 'Bozza / Verificati' },
+  { value: 'EMESSO', label: 'Emessi' },
+  { value: 'PARZIALMENTE_PAGATO', label: 'Parz. pagati' },
+  { value: 'PAGATO', label: 'Pagati' },
+  { value: 'SCADUTO', label: 'Scaduti' },
+  { value: 'RETTIFICATO', label: 'Rettificati / Annullati' },
 ];
 
 const OPZIONI_TAG_SPESA_RADIO: readonly RadioOption[] = [
@@ -122,29 +156,92 @@ const OPZIONI_TAG_SPESA_RADIO: readonly RadioOption[] = [
 ];
 
 const OPZIONI_CHI_PAGA_SELECT: readonly SelectOption[] = [
-  { value: 'TUTTI', label: 'Tutti i condòmini per millesimi (Tabella A / Proprietà)' },
+  { value: 'TUTTI', label: 'Tutti i condòmini per millesimi (Tabella generale)' },
   { value: 'TABELLA_SPECIFICA', label: 'Tabella millesimale specifica (es. Scale / Ascensore)' },
   { value: 'PALAZZO_SCALA', label: 'Solo condòmini di specifico Palazzo / Scala' },
   { value: 'PERSONALIZZATO', label: 'Deroga personalizzata / Addebito specifico' },
 ];
 
+const OPZIONI_TIPO_ATTO_DEROGA: readonly SelectOption[] = [
+  { value: 'DELIBERA_ASSEMBLEA', label: 'Delibera assembleare' },
+  { value: 'DELIBERA_UNANIME', label: 'Delibera unanime' },
+  { value: 'REGOLAMENTO_CONTRATTUALE', label: 'Regolamento contrattuale' },
+];
+
+const OPZIONI_CADENZA_RATE: readonly SelectOption[] = [
+  { value: 'AUTO', label: 'Automatica sull’anno' },
+  { value: '1', label: 'Mensile (ogni mese)' },
+  { value: '2', label: 'Bimestrale (ogni 2 mesi)' },
+  { value: '3', label: 'Trimestrale (ogni 3 mesi)' },
+  { value: '4', label: 'Quadrimestrale (ogni 4 mesi)' },
+  { value: '6', label: 'Semestrale (ogni 6 mesi)' },
+];
+
 const OPZIONI_ORDINE_IMPUTAZIONE: readonly SelectOption[] = [
-  { value: 'FIFO', label: 'Automatico dal debito più vecchio (FIFO ex art. 1193 c.c.)' },
-  { value: 'LIFO', label: 'Dal debito più recente (LIFO)' },
+  { value: 'FIFO', label: 'Automatico dal debito più vecchio' },
+  { value: 'LIFO', label: 'Dal debito più recente' },
 ];
 
 const OPZIONI_METODO_INCASSO: readonly SelectOption[] = [
   { value: 'BONIFICO', label: 'Bonifico bancario su c/c condominiale' },
-  { value: 'SDD', label: 'Addebito diretto SEPA (SDD)' },
+  { value: 'SDD', label: 'Addebito diretto bancario (SEPA)' },
   { value: 'CARTA', label: 'Carta di pagamento elettronico' },
-  { value: 'PAY_BY_BANK', label: 'Pay by Bank / Open Banking' },
+  { value: 'PAY_BY_BANK', label: 'Bonifico istantaneo da banca' },
 ];
 
 function oggiIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function badgeStatoBollettino(stato: string): { status: BadgeStatus; label: string } {
+function scaricaCsvBrowser(nomeFile: string, contenutoCsv: string): boolean {
+  if (Platform.OS !== 'web' || typeof document === 'undefined' || typeof Blob === 'undefined') {
+    return false;
+  }
+  const blob = new Blob([contenutoCsv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = nomeFile;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+async function leggiBytesFile(picked: PickedFile): Promise<Uint8Array | null> {
+  try {
+    if (picked.file && typeof (picked.file as File).arrayBuffer === 'function') {
+      const buf = await (picked.file as File).arrayBuffer();
+      return new Uint8Array(buf);
+    }
+    if (picked.uri) {
+      const res = await fetch(picked.uri);
+      const buf = await res.arrayBuffer();
+      return new Uint8Array(buf);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function badgeStatoEsercizio(es: IEsercizioContabile | null): { status: BadgeStatus; label: string } {
+  if (!es) return { status: 'neutral', label: 'Non aperto' };
+  const mod = (es.stato_modello ?? es.stato ?? 'APERTO').toUpperCase();
+  if (mod === 'RENDICONTO_APPROVATO') return { status: 'completato', label: 'Approvato' };
+  if (mod === 'CHIUSO') return { status: 'chiuso', label: 'Chiuso' };
+  return { status: 'aperto', label: 'Aperto' };
+}
+
+function badgeStatoBollettino(
+  stato: string,
+  dataScadenza?: string | null,
+  oggi: string = oggiIso(),
+): { status: BadgeStatus; label: string } {
+  if (isBollettinoScaduto({ stato, data_scadenza: dataScadenza }, oggi)) {
+    return { status: 'scaduto', label: stato === 'PARZIALMENTE_PAGATO' ? 'Scaduto (parz.)' : 'Scaduto' };
+  }
   switch (stato) {
     case 'PAGATO':
       return { status: 'pagato', label: 'Pagato' };
@@ -246,6 +343,7 @@ function AdminContabilitaContenuto() {
   const [vociCatalogo, setVociCatalogo] = useState<IVoceSpesaCatalogo[]>([]);
   const [tabelleMillesimali, setTabelleMillesimali] = useState<ITabellaMillesimale[]>([]);
   const [unitaCondominio, setUnitaCondominio] = useState<OpzioneUnitaManutenzione[]>([]);
+  const [strutturaData, setStrutturaData] = useState<StrutturaAdminData | null>(null);
   const [fornitori, setFornitori] = useState<FornitoreAdminView[]>([]);
   const [registro, setRegistro] = useState<RigaRegistroContabileView[]>([]);
   const [preventivi, setPreventivi] = useState<IPreventivo[]>([]);
@@ -269,12 +367,28 @@ function AdminContabilitaContenuto() {
 
   // Filtri scheda Bollettini
   const [ricercaBollettini, setRicercaBollettini] = useState('');
+  const [filtroStatoBollettini, setFiltroStatoBollettini] = useState<readonly string[]>([]);
 
   // Modale attiva (una sola modale aperta alla volta come da Sez. 13 Design System)
   const [modaleAttiva, setModaleAttiva] = useState<ModaleAttiva>(null);
+  const [confermaEmettiTuttiAperto, setConfermaEmettiTuttiAperto] = useState(false);
   const [operazioneInCorso, setOperazioneInCorso] = useState(false);
   const [ricalcoloInCorso, setRicalcoloInCorso] = useState(false);
   const [dettaglio, setDettaglio] = useState<DettaglioSelezionato | null>(null);
+  const [dettaglioRiparti, setDettaglioRiparti] = useState<IRipartoSpesa[]>([]);
+  const [dettaglioRipartiLoading, setDettaglioRipartiLoading] = useState(false);
+
+  // Stato Form Modale 0: "Apri nuovo esercizio"
+  const [apriEsAnno, setApriEsAnno] = useState<string>(String(new Date().getFullYear()));
+  const [apriEsDataInizio, setApriEsDataInizio] = useState<string>(
+    `${new Date().getFullYear()}-01-01`,
+  );
+  const [apriEsDataFine, setApriEsDataFine] = useState<string>(
+    `${new Date().getFullYear()}-12-31`,
+  );
+  const [apriEsSaldoContoEuro, setApriEsSaldoContoEuro] = useState<string>('0,00');
+  const [apriEsSaldoCassaEuro, setApriEsSaldoCassaEuro] = useState<string>('0,00');
+  const [apriEsErrore, setApriEsErrore] = useState<string | null>(null);
 
   // Stato Form Modale 1: "Registra spesa"
   const [spesaVoceCodice, setSpesaVoceCodice] = useState<string>(
@@ -286,6 +400,15 @@ function AdminContabilitaContenuto() {
   const [spesaTag, setSpesaTag] = useState<TagSpesa>('ORDINARIA');
   const [spesaChiPaga, setSpesaChiPaga] = useState<CriterioChiPaga>('TUTTI');
   const [spesaTabellaId, setSpesaTabellaId] = useState<string>('');
+  const [spesaPalazzoId, setSpesaPalazzoId] = useState<string>('');
+  const [spesaScalaId, setSpesaScalaId] = useState<string>('');
+  const [spesaUnitaCustomIds, setSpesaUnitaCustomIds] = useState<string[]>([]);
+  const [spesaDerogaTipo, setSpesaDerogaTipo] = useState<AttoDerogaTipo>('DELIBERA_ASSEMBLEA');
+  const [spesaDerogaData, setSpesaDerogaData] = useState<string>(oggiIso());
+  const [spesaDerogaNumero, setSpesaDerogaNumero] = useState<string>('');
+  const [spesaDerogaMotivazione, setSpesaDerogaMotivazione] = useState<string>('');
+  const [spesaAllegatoFiles, setSpesaAllegatoFiles] = useState<FileUploadItem[]>([]);
+  const [spesaAllegatoPicked, setSpesaAllegatoPicked] = useState<PickedFile | null>(null);
   const [spesaFornitoreId, setSpesaFornitoreId] = useState<string>('');
   const [spesaNumeroFattura, setSpesaNumeroFattura] = useState('');
   const [spesaDeliberaRif, setSpesaDeliberaRif] = useState('');
@@ -298,10 +421,30 @@ function AdminContabilitaContenuto() {
   const [motivoStornoInput, setMotivoStornoInput] = useState('');
   const [erroreStornoInput, setErroreStornoInput] = useState<string | undefined>(undefined);
 
-  // Stato Form Modale 2: "Nuovo preventivo"
-  const [prevImportoOrdinarioEuro, setPrevImportoOrdinarioEuro] = useState('');
-  const [prevImportoPuliziaEuro, setPrevImportoPuliziaEuro] = useState('');
-  const [prevImportoUtenzeEuro, setPrevImportoUtenzeEuro] = useState('');
+  // Stato Form Modale 2: "Nuovo preventivo" (voci dinamiche per B-10)
+  const [prevVoci, setPrevVoci] = useState<VocePreventivoForm[]>([
+    {
+      id: 'v-1',
+      voceCodice: 'MANUT_ORDINARIA',
+      descrizione: 'Manutenzione ordinaria e compenso gestione',
+      tabellaMillesimaleId: '',
+      importoEuro: '',
+    },
+    {
+      id: 'v-2',
+      voceCodice: 'PULIZIA_SCALE',
+      descrizione: 'Servizio pulizia periodica scale e atrio',
+      tabellaMillesimaleId: '',
+      importoEuro: '',
+    },
+    {
+      id: 'v-3',
+      voceCodice: 'LUCE_COMUNE',
+      descrizione: 'Fornitura elettrica e servizi comuni',
+      tabellaMillesimaleId: '',
+      importoEuro: '',
+    },
+  ]);
   const [prevNoteInput, setPrevNoteInput] = useState('');
   const [prevErroreForm, setPrevErroreForm] = useState<string | null>(null);
 
@@ -313,7 +456,9 @@ function AdminContabilitaContenuto() {
 
   // Stato Form Modale "Emetti rate"
   const [ratePreventivoId, setRatePreventivoId] = useState<string>('');
+  const [rateTabellaId, setRateTabellaId] = useState<string>('');
   const [rateNumeroScadenze, setRateNumeroScadenze] = useState<string>('4');
+  const [rateCadenzaMesi, setRateCadenzaMesi] = useState<CadenzaScadenzeInput>('AUTO');
   const [ratePrimaScadenza, setRatePrimaScadenza] = useState<string>(oggiIso());
   const [ratePubblicaSubito, setRatePubblicaSubito] = useState<boolean>(true);
   const [rateOverrideBozza, setRateOverrideBozza] = useState<boolean>(false);
@@ -345,10 +490,61 @@ function AdminContabilitaContenuto() {
   // Stato Nota sintetica esplicativa in scheda Rendiconto
   const [notaSinteticaInput, setNotaSinteticaInput] = useState<string>('');
 
+  const esercizioSelezionatoRef = useRef<string>('');
+  useEffect(() => {
+    esercizioSelezionatoRef.current = esercizioSelezionatoId;
+  }, [esercizioSelezionatoId]);
+
   const esercizioAttivo = useMemo(
     () => esercizi.find((e) => e.id === esercizioSelezionatoId) ?? esercizi[0] ?? null,
     [esercizi, esercizioSelezionatoId],
   );
+
+  // Reset completo degli stati al cambio condominio per evitare residui (B-06)
+  useEffect(() => {
+    esercizioSelezionatoRef.current = '';
+    setEsercizioSelezionatoId('');
+    setEsercizi([]);
+    setVociCatalogo([]);
+    setTabelleMillesimali([]);
+    setUnitaCondominio([]);
+    setStrutturaData(null);
+    setFornitori([]);
+    setRegistro([]);
+    setPreventivi([]);
+    setRateTestate([]);
+    setRateDettagli([]);
+    setBollettini([]);
+    setAnalisiMorosita(null);
+    setScadenziarioRecupero([]);
+    setFondi([]);
+    setConguagli([]);
+    setSpesaTabellaId('');
+    setSpesaPalazzoId('');
+    setSpesaScalaId('');
+    setSpesaUnitaCustomIds([]);
+    setSpesaAllegatoFiles([]);
+    setSpesaAllegatoPicked(null);
+    setRatePreventivoId('');
+    setRateTabellaId('');
+    setIncassoUnitaId('');
+    setIncassoPagatoreNome('');
+    setNotaSinteticaInput('');
+    setDettaglio(null);
+    setDettaglioRiparti([]);
+    setBollettinoSelezionato(null);
+    setRigheBollettinoSelezionato([]);
+    setMovimentoDaStornare(null);
+    setPreventivoDaApprovare(null);
+    setModaleAttiva(null);
+    setConfermaEmettiTuttiAperto(false);
+    setRicercaRegistro('');
+    setFiltroChipRegistro([]);
+    setFiltroDataDa('');
+    setFiltroDataA('');
+    setRicercaBollettini('');
+    setFiltroStatoBollettini([]);
+  }, [condominio?.id]);
 
   const mappaUnitaLabel = useMemo(() => {
     const map = new Map<string, string>();
@@ -358,6 +554,58 @@ function AdminContabilitaContenuto() {
     return map;
   }, [unitaCondominio]);
 
+  const mappaResidentePerUnita = useMemo(() => {
+    const map = new Map<string, { nome: string; utenteId: string | null }>();
+    for (const u of strutturaData?.tutteUnita ?? []) {
+      if (u.residenteAttivo?.nomeCognome) {
+        map.set(u.id, {
+          nome: u.residenteAttivo.nomeCognome,
+          utenteId: u.residenteAttivo.utenteId ?? null,
+        });
+      }
+    }
+    return map;
+  }, [strutturaData]);
+
+  const mappaUnitaPerBollettino = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of rateDettagli) {
+      if (d.bollettino_id) {
+        map.set(d.bollettino_id, d.unita_id);
+      }
+    }
+    return map;
+  }, [rateDettagli]);
+
+  const risolviDestinatarioBollettino = useCallback(
+    (b: IBollettino): string => {
+      const grezzo = (b.intestazione_destinatario ?? '').trim();
+      const sembraFallbackTecnico =
+        !grezzo || /^Condomino\s+[0-9a-f-]{6,}$/i.test(grezzo) || /^[0-9a-f-]{8,}$/i.test(grezzo);
+      if (!sembraFallbackTecnico) return grezzo;
+
+      const unitaId = mappaUnitaPerBollettino.get(b.id);
+      const daStruttura = unitaId ? mappaResidentePerUnita.get(unitaId)?.nome : undefined;
+      if (daStruttura) return daStruttura;
+
+      const daMorosita = (analisiMorosita?.posizioniDettaglio ?? []).find(
+        (p) =>
+          (b.destinatario_utente_id && p.utenteId === b.destinatario_utente_id) ||
+          (unitaId && p.unitaId === unitaId),
+      )?.nomeSoggetto;
+      if (daMorosita) return daMorosita;
+
+      const unitaLabel = unitaId ? mappaUnitaLabel.get(unitaId) : undefined;
+      return unitaLabel ? `Condomino ${unitaLabel}` : grezzo || 'Condomino';
+    },
+    [
+      analisiMorosita?.posizioniDettaglio,
+      mappaResidentePerUnita,
+      mappaUnitaLabel,
+      mappaUnitaPerBollettino,
+    ],
+  );
+
   // Caricamento completo dei dati contabili
   const caricaDati = useCallback(
     async (targetEsercizioId?: string, opzioni?: { silenzioso?: boolean }) => {
@@ -365,20 +613,27 @@ function AdminContabilitaContenuto() {
         setCaricamento(false);
         return;
       }
-      // Silenzioso: la pagina resta visibile e si aggiorna solo quando i dati sono pronti.
       if (!opzioni?.silenzioso) setCaricamento(true);
       setErroreCaricamento(null);
 
       try {
-        const [listaEsercizi, catalogo, tabelle, unitaList, fornitoriList, fondiList] =
-          await Promise.all([
-            services.rate.listEsercizi(condominio.id),
-            services.contabilita.listVociCatalogo(condominio.id, true),
-            services.rate.listTabelleMillesimali(condominio.id),
-            services.manutenzione.listUnita(condominio.id),
-            services.manutenzione.listFornitori(),
-            services.contabilita.listFondi(condominio.id),
-          ]);
+        const [
+          listaEsercizi,
+          catalogo,
+          tabelle,
+          unitaList,
+          fornitoriList,
+          fondiList,
+          strutturaRes,
+        ] = await Promise.all([
+          services.rate.listEsercizi(condominio.id),
+          services.contabilita.listVociCatalogo(condominio.id, true),
+          services.rate.listTabelleMillesimali(condominio.id),
+          services.manutenzione.listUnita(condominio.id),
+          services.manutenzione.listFornitori(),
+          services.contabilita.listFondi(condominio.id),
+          services.struttura.caricaStrutturaCompleta(condominio.id).catch(() => null),
+        ]);
 
         setEsercizi(listaEsercizi);
         setVociCatalogo(catalogo);
@@ -386,21 +641,48 @@ function AdminContabilitaContenuto() {
         setUnitaCondominio(unitaList);
         setFornitori(fornitoriList);
         setFondi(fondiList);
+        setStrutturaData(strutturaRes);
 
-        if (tabelle.length > 0 && !spesaTabellaId) {
-          setSpesaTabellaId(tabelle[0]?.id ?? '');
-        }
-        if (unitaList.length > 0 && !incassoUnitaId) {
-          setIncassoUnitaId(unitaList[0]?.id ?? '');
+        const primaTabellaId = tabelle[0]?.id ?? '';
+        if (primaTabellaId) {
+          setSpesaTabellaId((prev) =>
+            prev && tabelle.some((t) => t.id === prev) ? prev : primaTabellaId,
+          );
+          setRateTabellaId((prev) =>
+            prev && tabelle.some((t) => t.id === prev) ? prev : primaTabellaId,
+          );
+        } else {
+          setSpesaTabellaId('');
+          setRateTabellaId('');
         }
 
+        const primaUnitaId = unitaList[0]?.id ?? '';
+        setIncassoUnitaId((prev) =>
+          prev && unitaList.some((u) => u.id === prev) ? prev : primaUnitaId,
+        );
+
+        const palazziStruttura = strutturaRes?.palazzi ?? [];
+        const primoPalazzo = palazziStruttura[0];
+        if (primoPalazzo) {
+          setSpesaPalazzoId((prev) =>
+            prev && palazziStruttura.some((p) => p.id === prev) ? prev : primoPalazzo.id,
+          );
+          const primaScala = primoPalazzo.scale?.[0];
+          setSpesaScalaId((prev) =>
+            prev && primoPalazzo.scale.some((s) => s.id === prev) ? prev : (primaScala?.id ?? ''),
+          );
+        }
+
+        const idCercato = targetEsercizioId || esercizioSelezionatoRef.current;
         const esCorrente =
-          listaEsercizi.find((e) => e.id === (targetEsercizioId || esercizioSelezionatoId)) ??
+          listaEsercizi.find((e) => e.id === idCercato) ??
           listaEsercizi.find((e) => e.stato_modello === 'APERTO' || e.stato !== 'CHIUSO') ??
           listaEsercizi[0] ??
           null;
 
         if (!esCorrente) {
+          esercizioSelezionatoRef.current = '';
+          setEsercizioSelezionatoId('');
           setRegistro([]);
           setPreventivi([]);
           setRateTestate([]);
@@ -413,7 +695,8 @@ function AdminContabilitaContenuto() {
           return;
         }
 
-        if (esCorrente.id !== esercizioSelezionatoId) {
+        if (esCorrente.id !== esercizioSelezionatoRef.current) {
+          esercizioSelezionatoRef.current = esCorrente.id;
           setEsercizioSelezionatoId(esCorrente.id);
         }
         setNotaSinteticaInput(esCorrente.nota_sintetica_esplicativa ?? '');
@@ -447,7 +730,6 @@ function AdminContabilitaContenuto() {
           services.contabilita.listConguagliEsercizio(condominio.id, esCorrente.id),
         ]);
 
-        // Carica dettagli rate per calcolo riscossione
         const dettagliArrays = await Promise.all(
           testateList.map((t) => services.rate.listDettaglio(t.id)),
         );
@@ -462,9 +744,9 @@ function AdminContabilitaContenuto() {
         setScadenziarioRecupero(scadenziarioList);
         setConguagli(conguagliList);
 
-        if (prevList.length > 0 && !ratePreventivoId) {
-          setRatePreventivoId(prevList[0]?.id ?? '');
-        }
+        setRatePreventivoId((prev) =>
+          prev && prevList.some((p) => p.id === prev) ? prev : (prevList[0]?.id ?? ''),
+        );
       } catch (err) {
         const msg =
           err instanceof Error
@@ -479,7 +761,7 @@ function AdminContabilitaContenuto() {
         setCaricamento(false);
       }
     },
-    [condominio?.id, esercizioSelezionatoId, incassoUnitaId, ratePreventivoId, spesaTabellaId, toast],
+    [condominio?.id, toast],
   );
 
   useEffect(() => {
@@ -503,74 +785,30 @@ function AdminContabilitaContenuto() {
     [router],
   );
 
-  // Calcolo KPI per le 4 StatCard ufficiali
-  const kpiContabili = useMemo(() => {
-    const saldoInizialeCent =
-      (esercizioAttivo?.saldo_iniziale_conto_centesimi ?? 0) +
-      (esercizioAttivo?.saldo_iniziale_cassa_centesimi ?? 0);
+  // Calcolo KPI tramite funzione pura di dominio (B-03 / B-04)
+  const kpiContabili = useMemo(
+    () =>
+      calcolaKpiContabiliEsercizio({
+        saldoInizialeContoCent: esercizioAttivo?.saldo_iniziale_conto_centesimi ?? 0,
+        saldoInizialeCassaCent: esercizioAttivo?.saldo_iniziale_cassa_centesimi ?? 0,
+        movimenti: registro.map((r) => r.movimento),
+        rateDettagli,
+        bollettini,
+        morositaScadutaCent: analisiMorosita?.totaleMorositaEsigibileCent ?? 0,
+        numeroMorosi: (analisiMorosita?.perSoggetto ?? []).filter((s) => s.totaleEsigibileCent > 0)
+          .length,
+        alertCritici180gg: scadenziarioRecupero.filter(
+          (s) => s.valutazione.isTermineScaduto || s.valutazione.alertScattati.length > 0,
+        ).length,
+        fondi,
+        oggiIso: oggiIso(),
+      }),
+    [analisiMorosita, bollettini, esercizioAttivo, fondi, rateDettagli, registro, scadenziarioRecupero],
+  );
 
-    let totaleEntrateCent = 0;
-    let totaleUsciteCent = 0;
-    for (const r of registro) {
-      const m = r.movimento;
-      if ((m.stato_spesa ?? 'REGISTRATA') === 'BOZZA') continue;
-      const cent = m.importo_centesimi ?? Math.round(Number(m.importo ?? 0) * 100);
-      if (m.segno === '+') {
-        totaleEntrateCent += cent;
-      } else {
-        totaleUsciteCent += cent;
-      }
-    }
-    const saldoCassaCent = saldoInizialeCent + totaleEntrateCent - totaleUsciteCent;
-
-    // Riscossione rate esercizio
-    let totaleDovutoRateCent = 0;
-    let totaleIncassatoRateCent = 0;
-    for (const d of rateDettagli) {
-      const dovuto = d.importo_dovuto_centesimi ?? Math.round(Number(d.importo_dovuto ?? 0) * 100);
-      const pagato = d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100);
-      totaleDovutoRateCent += dovuto;
-      totaleIncassatoRateCent += pagato;
-    }
-    const percRiscossione =
-      totaleDovutoRateCent > 0
-        ? Math.min(100, Math.round((totaleIncassatoRateCent / totaleDovutoRateCent) * 100))
-        : 0;
-
-    // Morosità scadute e alert 6 mesi (art. 1129 c. 9 c.c.)
-    const morositaScadutaCent = analisiMorosita?.totaleMorositaEsigibileCent ?? 0;
-    const numeroMorosi = (analisiMorosita?.perSoggetto ?? []).filter(
-      (s) => s.totaleEsigibileCent > 0,
-    ).length;
-    const alertCritici180gg = scadenziarioRecupero.filter(
-      (s) => s.valutazione.isTermineScaduto || s.valutazione.alertScattati.length > 0,
-    ).length;
-
-    // Fondi speciali e ordinari accantonati
-    const fondiAttivi = fondi.filter((f) => f.fondo.stato !== 'CHIUSO');
-    const totaleFondiCent = fondiAttivi.reduce(
-      (acc, f) => acc + (f.fondo.saldo_attuale_centesimi ?? 0),
-      0,
-    );
-
-    return {
-      saldoCassaCent,
-      totaleEntrateCent,
-      totaleUsciteCent,
-      percRiscossione,
-      totaleDovutoRateCent,
-      totaleIncassatoRateCent,
-      morositaScadutaCent,
-      numeroMorosi,
-      alertCritici180gg,
-      totaleFondiCent,
-      numeroFondiAttivi: fondiAttivi.length,
-    };
-  }, [analisiMorosita, esercizioAttivo, fondi, rateDettagli, registro, scadenziarioRecupero]);
-
-  // Filtro righe del Registro Contabile
+  // Filtro righe del Registro Contabile (supporta selezione multipla di FilterChips)
   const righeRegistroFiltrate = useMemo(() => {
-    const chip = filtroChipRegistro[0] ?? '';
+    const chips = new Set(filtroChipRegistro);
     const query = ricercaRegistro.trim().toLowerCase();
 
     return registro.filter((item) => {
@@ -578,11 +816,15 @@ function AdminContabilitaContenuto() {
       if (filtroDataDa && m.data < filtroDataDa) return false;
       if (filtroDataA && m.data > filtroDataA) return false;
 
-      if (chip === 'USCITE' && m.segno !== '-') return false;
-      if (chip === 'ENTRATE' && m.segno !== '+') return false;
-      if (chip === 'STRAORDINARIA' && m.tag_spesa !== 'STRAORDINARIA') return false;
-      if (chip === 'INCOMPLETI' && item.giustificativo.statoCompletezza !== 'INCOMPLETA') {
-        return false;
+      if (chips.size > 0) {
+        const haUscite = chips.has('USCITE');
+        const haEntrate = chips.has('ENTRATE');
+        if (haUscite && !haEntrate && m.segno !== '-') return false;
+        if (haEntrate && !haUscite && m.segno !== '+') return false;
+        if (chips.has('STRAORDINARIA') && m.tag_spesa !== 'STRAORDINARIA') return false;
+        if (chips.has('INCOMPLETI') && item.giustificativo.statoCompletezza !== 'INCOMPLETA') {
+          return false;
+        }
       }
 
       if (query) {
@@ -601,12 +843,32 @@ function AdminContabilitaContenuto() {
     });
   }, [filtroChipRegistro, filtroDataA, filtroDataDa, registro, ricercaRegistro]);
 
-  // Filtro Bollettini
+  // Filtro Bollettini per stato e ricerca testuale (con nomi risolti B-07/B-12)
   const bollettiniFiltrati = useMemo(() => {
     const q = ricercaBollettini.trim().toLowerCase();
-    if (!q) return bollettini;
-    return bollettini.filter((b) =>
-      [
+    const oggi = oggiIso();
+    const statiAttivi = new Set(filtroStatoBollettini);
+
+    return bollettini.filter((b) => {
+      if (statiAttivi.size > 0) {
+        const scaduto = isBollettinoScaduto(b, oggi);
+        const corrisponde =
+          (statiAttivi.has('BOZZA') && (b.stato === 'BOZZA' || b.stato === 'VERIFICATO')) ||
+          (statiAttivi.has('EMESSO') && b.stato === 'EMESSO' && !scaduto) ||
+          (statiAttivi.has('PARZIALMENTE_PAGATO') &&
+            b.stato === 'PARZIALMENTE_PAGATO' &&
+            !scaduto) ||
+          (statiAttivi.has('PAGATO') && b.stato === 'PAGATO') ||
+          (statiAttivi.has('SCADUTO') && scaduto) ||
+          (statiAttivi.has('RETTIFICATO') &&
+            (b.stato === 'RETTIFICATO' || b.stato === 'ANNULLATO'));
+        if (!corrisponde) return false;
+      }
+
+      if (!q) return true;
+      const nomeRisolto = risolviDestinatarioBollettino(b);
+      return [
+        nomeRisolto,
         b.intestazione_destinatario,
         b.causale_versamento ?? '',
         b.stato,
@@ -614,9 +876,32 @@ function AdminContabilitaContenuto() {
       ]
         .join(' ')
         .toLowerCase()
-        .includes(q),
-    );
-  }, [bollettini, ricercaBollettini]);
+        .includes(q);
+    });
+  }, [bollettini, filtroStatoBollettini, ricercaBollettini, risolviDestinatarioBollettino]);
+
+  const bollettiniInBozzaOVerificati = useMemo(
+    () => bollettini.filter((b) => b.stato === 'BOZZA' || b.stato === 'VERIFICATO'),
+    [bollettini],
+  );
+
+  // Anteprima live delle scadenze del piano rate (B-17)
+  const scadenzeRatePreview = useMemo(() => {
+    const numRate = Math.max(1, Math.min(12, parseInt(rateNumeroScadenze, 10) || 4));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ratePrimaScadenza)) return null;
+    try {
+      const cadenzaNum =
+        rateCadenzaMesi === 'AUTO' ? 'AUTO' : (Number(rateCadenzaMesi) as CadenzaScadenzeInput);
+      return calcolaScadenzePianoRate({
+        primaScadenzaIso: ratePrimaScadenza,
+        numeroRate: numRate,
+        cadenzaMesi: cadenzaNum,
+        annoEsercizio: esercizioAttivo?.anno,
+      });
+    } catch {
+      return null;
+    }
+  }, [esercizioAttivo?.anno, rateCadenzaMesi, rateNumeroScadenze, ratePrimaScadenza]);
 
   // Valutazione completezza dei 3 documenti del Rendiconto (Sez. 8: RC-K1..K5)
   const statoDocumentiRendiconto = useMemo(() => {
@@ -670,10 +955,13 @@ function AdminContabilitaContenuto() {
 
   const opzioniEsercizi: readonly SelectOption[] = useMemo(
     () =>
-      esercizi.map((e) => ({
-        value: e.id,
-        label: `Esercizio ${e.anno} (${formattaDataItaliana(e.data_inizio)} - ${formattaDataItaliana(e.data_fine)}) — ${e.stato_modello ?? e.stato}`,
-      })),
+      esercizi.map((e) => {
+        const badge = badgeStatoEsercizio(e);
+        return {
+          value: e.id,
+          label: `${e.anno} · ${badge.label}`,
+        };
+      }),
     [esercizi],
   );
 
@@ -685,6 +973,29 @@ function AdminContabilitaContenuto() {
       })),
     [unitaCondominio],
   );
+
+  const opzioniPalazziSelect: readonly SelectOption[] = useMemo(
+    () =>
+      (strutturaData?.palazzi ?? []).map((p) => ({
+        value: p.id,
+        label: p.nome,
+      })),
+    [strutturaData?.palazzi],
+  );
+
+  const opzioniScaleSelect: readonly SelectOption[] = useMemo(() => {
+    const palazzo = (strutturaData?.palazzi ?? []).find((p) => p.id === spesaPalazzoId);
+    if (!palazzo) return [];
+    return [
+      { value: '', label: 'Tutte le scale del palazzo selezionato' },
+      ...palazzo.scale
+        .filter((s): s is typeof s & { id: string } => Boolean(s.id))
+        .map((s) => ({
+          value: s.id,
+          label: `${s.tipo === 'COLONNA' ? 'Colonna' : 'Scala'} ${s.nome}`,
+        })),
+    ];
+  }, [spesaPalazzoId, strutturaData?.palazzi]);
 
   const opzioniFornitoriSelect: readonly SelectOption[] = useMemo(
     () => [
@@ -710,7 +1021,7 @@ function AdminContabilitaContenuto() {
     () =>
       preventivi.map((p) => ({
         value: p.id,
-        label: `Preventivo v.${p.versione} (${p.stato}) — ${formattaCentsItaliano(p.totale_previsto_centesimi, true)}`,
+        label: `Preventivo v.${p.versione} (${badgeStatoPreventivo(p.stato).label}) — ${formattaCentsItaliano(p.totale_previsto_centesimi, true)}`,
       })),
     [preventivi],
   );
@@ -719,12 +1030,133 @@ function AdminContabilitaContenuto() {
   // HANDLER AZIONI CONTABILI
   // ============================================================================
 
+  const caricaGiustificativoAllegato = async (
+    picked: PickedFile,
+  ): Promise<{
+    docAllegatoId: string;
+    impronta: string;
+    contenuto: Uint8Array | null;
+    tipoMime: string | null;
+  }> => {
+    if (!condominio?.id) {
+      throw new Error('Seleziona prima un condominio attivo.');
+    }
+    const cartelle = await services.documentiAdmin.listCartelle(condominio.id);
+    const esistente = cartelle.find((c) =>
+      c.nomeCartella.toLowerCase().includes('giustificativi'),
+    );
+    const cartellaId = esistente
+      ? esistente.id
+      : (await services.documentiAdmin.creaCartella(condominio.id, 'Giustificativi Contabilità')).id;
+
+    const bytes = await leggiBytesFile(picked);
+    const impronta = bytes
+      ? `sha256:${calcolaImprontaSha256(bytes)}`
+      : `sha256:${calcolaImprontaSha256(`${picked.name}:${picked.size ?? 0}:${oggiIso()}`)}`;
+
+    const esitoDoc = await services.documentiAdmin.caricaDocumento({
+      condominioId: condominio.id,
+      cartellaId,
+      file: picked.file ?? bytes ?? picked.uri,
+      nomeFile: picked.name,
+      tipoMime: picked.type ?? null,
+      dimensioneBytes: picked.size ?? bytes?.byteLength ?? null,
+    });
+    if (!esitoDoc.ok || !esitoDoc.documentoId) {
+      throw new Error(esitoDoc.errore || 'Impossibile caricare il file giustificativo.');
+    }
+    return {
+      docAllegatoId: esitoDoc.documentoId,
+      impronta,
+      contenuto: bytes,
+      tipoMime: picked.type ?? null,
+    };
+  };
+
+  const apriModaleApriEsercizio = () => {
+    const annoSucc =
+      esercizi.length > 0
+        ? Math.max(...esercizi.map((e) => e.anno)) + 1
+        : new Date().getFullYear();
+    setApriEsAnno(String(annoSucc));
+    setApriEsDataInizio(`${annoSucc}-01-01`);
+    setApriEsDataFine(`${annoSucc}-12-31`);
+    setApriEsSaldoContoEuro('0,00');
+    setApriEsSaldoCassaEuro('0,00');
+    setApriEsErrore(null);
+    setModaleAttiva('apri-esercizio');
+  };
+
+  const handleConfermaApriEsercizio = async () => {
+    if (operazioneInCorso || !condominio?.id) return;
+    const anno = parseInt(apriEsAnno, 10);
+    if (!Number.isFinite(anno) || anno < 2000 || anno > 2100) {
+      setApriEsErrore('Inserisci un anno valido (es. 2026).');
+      return;
+    }
+    if (!apriEsDataInizio || !apriEsDataFine || apriEsDataFine < apriEsDataInizio) {
+      setApriEsErrore('Verifica le date di inizio e fine esercizio.');
+      return;
+    }
+    let saldoContoCent = 0;
+    let saldoCassaCent = 0;
+    try {
+      saldoContoCent = apriEsSaldoContoEuro.trim() ? euroToCents(apriEsSaldoContoEuro) : 0;
+      saldoCassaCent = apriEsSaldoCassaEuro.trim() ? euroToCents(apriEsSaldoCassaEuro) : 0;
+    } catch {
+      setApriEsErrore('Inserisci saldi iniziali validi in Euro (es. 1.500,00).');
+      return;
+    }
+
+    setOperazioneInCorso(true);
+    setApriEsErrore(null);
+    try {
+      const nuovo = await services.contabilita.creaEsercizioContabile({
+        condominioId: condominio.id,
+        anno,
+        dataInizio: apriEsDataInizio,
+        dataFine: apriEsDataFine,
+        saldoInizialeContoCent: saldoContoCent,
+        saldoInizialeCassaCent: saldoCassaCent,
+        autoreId: profilo?.id ?? null,
+      });
+      setModaleAttiva(null);
+      setEsercizioSelezionatoId(nuovo.id);
+      toast.show({
+        tone: 'success',
+        message: `Esercizio contabile ${nuovo.anno} aperto con successo.`,
+      });
+      await caricaDati(nuovo.id);
+    } catch (err) {
+      setApriEsErrore(
+        err instanceof Error ? err.message : 'Impossibile aprire il nuovo esercizio contabile.',
+      );
+    } finally {
+      setOperazioneInCorso(false);
+    }
+  };
+
   const apriModaleRegistraSpesa = () => {
+    if (!esercizioAttivo?.id) {
+      toast.show({
+        tone: 'warning',
+        message: 'Apri prima un esercizio contabile per poter registrare spese o preventivi.',
+      });
+      apriModaleApriEsercizio();
+      return;
+    }
     setSpesaDescrizione('');
     setSpesaImportoEuro('');
     setSpesaDataPagamento(oggiIso());
     setSpesaTag('ORDINARIA');
     setSpesaChiPaga('TUTTI');
+    setSpesaUnitaCustomIds([]);
+    setSpesaDerogaTipo('DELIBERA_ASSEMBLEA');
+    setSpesaDerogaData(oggiIso());
+    setSpesaDerogaNumero('');
+    setSpesaDerogaMotivazione('');
+    setSpesaAllegatoFiles([]);
+    setSpesaAllegatoPicked(null);
     setSpesaNumeroFattura('');
     setSpesaDeliberaRif('');
     setSpesaErroreForm(null);
@@ -749,9 +1181,36 @@ function AdminContabilitaContenuto() {
       return;
     }
 
+    if (spesaChiPaga === 'PALAZZO_SCALA' && !spesaPalazzoId && !spesaScalaId) {
+      setSpesaErroreForm('Seleziona almeno un palazzo o una scala per questo criterio di riparto.');
+      return;
+    }
+    if (spesaChiPaga === 'PERSONALIZZATO') {
+      if (spesaUnitaCustomIds.length === 0) {
+        setSpesaErroreForm('Seleziona almeno un’unità immobiliare a cui imputare la deroga.');
+        return;
+      }
+      if (spesaDerogaMotivazione.trim().length < 5) {
+        setSpesaErroreForm(
+          'Specifica la motivazione della deroga personalizzata (minimo 5 caratteri).',
+        );
+        return;
+      }
+    }
+
     setOperazioneInCorso(true);
     setSpesaErroreForm(null);
     try {
+      let allegatoData: {
+        docAllegatoId: string;
+        impronta: string;
+        contenuto: Uint8Array | null;
+        tipoMime: string | null;
+      } | null = null;
+      if (spesaAllegatoPicked) {
+        allegatoData = await caricaGiustificativoAllegato(spesaAllegatoPicked);
+      }
+
       const voceScelta = vociCatalogo.find((v) => v.codice === spesaVoceCodice);
       const esito = await services.contabilita.registraSpesaConRiparto({
         condominioId: condominio.id,
@@ -765,9 +1224,26 @@ function AdminContabilitaContenuto() {
         tagSpesa: spesaTag,
         chiPaga: spesaChiPaga,
         tabellaMillesimaleId: spesaTabellaId || null,
+        palazzoId: spesaChiPaga === 'PALAZZO_SCALA' ? spesaPalazzoId || null : null,
+        scalaColonnaId: spesaChiPaga === 'PALAZZO_SCALA' ? spesaScalaId || null : null,
+        personalizzato:
+          spesaChiPaga === 'PERSONALIZZATO'
+            ? {
+                attoDerogaTipo: spesaDerogaTipo,
+                attoDerogaData: spesaDerogaData || oggiIso(),
+                attoDerogaNumero: spesaDerogaNumero.trim() || null,
+                motivazioneDeroga: spesaDerogaMotivazione.trim(),
+                modalita: 'MILLESIMI',
+                quote: spesaUnitaCustomIds.map((uId) => ({ unitaId: uId, millesimi: 100 })),
+              }
+            : null,
         fornitoreId: spesaFornitoreId || null,
         numeroFattura: spesaNumeroFattura.trim() || null,
         deliberaRiferimento: spesaDeliberaRif.trim() || null,
+        docAllegatoId: allegatoData?.docAllegatoId ?? null,
+        improntaFileGiustificativo: allegatoData?.impronta ?? null,
+        contenutoFileGiustificativo: allegatoData?.contenuto ?? null,
+        tipoMimeGiustificativo: allegatoData?.tipoMime ?? null,
         autoreId: profilo?.id ?? null,
       });
 
@@ -789,6 +1265,53 @@ function AdminContabilitaContenuto() {
     }
   };
 
+  const apriDettaglioMovimento = async (riga: RigaRegistroContabileView) => {
+    setDettaglio({ tipo: 'movimento', riga });
+    setDettaglioRiparti([]);
+    setModaleAttiva('dettaglio-generico');
+    if (!condominio?.id) return;
+    setDettaglioRipartiLoading(true);
+    try {
+      const res = await services.contabilita.getMovimentoConRiparti(
+        riga.movimento.id,
+        condominio.id,
+      );
+      setDettaglioRiparti(res?.riparti ?? []);
+    } catch {
+      setDettaglioRiparti([]);
+    } finally {
+      setDettaglioRipartiLoading(false);
+    }
+  };
+
+  const apriGiustificativoMovimento = async (docAllegatoId: string) => {
+    if (!condominio?.id) return;
+    try {
+      const docs = await services.documentiAdmin.listDocumenti(condominio.id);
+      const doc = docs.find((d) => d.id === docAllegatoId);
+      if (!doc) {
+        toast.show({ tone: 'warning', message: 'Documento giustificativo non trovato.' });
+        return;
+      }
+      const res = await services.documentiAdmin.creaLinkFirmato(doc.urlStorage);
+      if (!res.ok || !res.signedUrl) {
+        toast.show({
+          tone: 'error',
+          message: res.errore || 'Impossibile aprire il giustificativo.',
+        });
+        return;
+      }
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.open(res.signedUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      toast.show({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Errore apertura giustificativo.',
+      });
+    }
+  };
+
   const apriModaleStorno = (riga: RigaRegistroContabileView) => {
     setMovimentoDaStornare(riga);
     setMotivoStornoInput('');
@@ -796,19 +1319,26 @@ function AdminContabilitaContenuto() {
     setModaleAttiva('storna-movimento');
   };
 
-  // Modifica movimento: solo i dati descrittivi. Importi, segno e date restano bloccati
-  // (un movimento registrato si corregge con lo storno, non riscrivendolo).
-  const [movimentoInModifica, setMovimentoInModifica] = useState<RigaRegistroContabileView | null>(null);
+  // Modifica movimento: solo dati descrittivi e allegato giustificativo. Importi e date restano bloccati.
+  const [movimentoInModifica, setMovimentoInModifica] = useState<RigaRegistroContabileView | null>(
+    null,
+  );
   const [modDescrizione, setModDescrizione] = useState('');
   const [modFattura, setModFattura] = useState('');
   const [modDelibera, setModDelibera] = useState('');
+  const [modAllegatoFiles, setModAllegatoFiles] = useState<FileUploadItem[]>([]);
+  const [modAllegatoPicked, setModAllegatoPicked] = useState<PickedFile | null>(null);
   const [modErrore, setModErrore] = useState<string | null>(null);
 
   const apriModaleModificaMovimento = (riga: RigaRegistroContabileView) => {
     setMovimentoInModifica(riga);
     setModDescrizione(riga.movimento.descrizione ?? '');
     setModFattura(riga.movimento.numero_fattura ?? '');
-    setModDelibera((riga.movimento as { delibera_riferimento?: string | null }).delibera_riferimento ?? '');
+    setModDelibera(
+      (riga.movimento as { delibera_riferimento?: string | null }).delibera_riferimento ?? '',
+    );
+    setModAllegatoFiles([]);
+    setModAllegatoPicked(null);
     setModErrore(null);
     setModaleAttiva('modifica-movimento');
   };
@@ -822,10 +1352,28 @@ function AdminContabilitaContenuto() {
     setOperazioneInCorso(true);
     setModErrore(null);
     try {
+      let allegatoData: {
+        docAllegatoId: string;
+        impronta: string;
+        contenuto: Uint8Array | null;
+        tipoMime: string | null;
+      } | null = null;
+      if (modAllegatoPicked) {
+        allegatoData = await caricaGiustificativoAllegato(modAllegatoPicked);
+      }
+
       await services.contabilita.aggiornaMovimento(movimentoInModifica.movimento.id, condominio.id, {
         descrizione: modDescrizione.trim(),
         numeroFattura: modFattura.trim() || null,
         deliberaRiferimento: modDelibera.trim() || null,
+        ...(allegatoData
+          ? {
+              docAllegatoId: allegatoData.docAllegatoId,
+              improntaFileGiustificativo: allegatoData.impronta,
+              contenutoFileGiustificativo: allegatoData.contenuto,
+              tipoMimeGiustificativo: allegatoData.tipoMime,
+            }
+          : {}),
       });
       setModaleAttiva(null);
       setMovimentoInModifica(null);
@@ -872,9 +1420,38 @@ function AdminContabilitaContenuto() {
   };
 
   const apriModaleNuovoPreventivo = () => {
-    setPrevImportoOrdinarioEuro('4.800,00');
-    setPrevImportoPuliziaEuro('3.200,00');
-    setPrevImportoUtenzeEuro('2.000,00');
+    if (!esercizioAttivo?.id) {
+      toast.show({
+        tone: 'warning',
+        message: 'Apri prima un esercizio contabile per poter creare un preventivo.',
+      });
+      apriModaleApriEsercizio();
+      return;
+    }
+    const tabellaDefault = spesaTabellaId || tabelleMillesimali[0]?.id || '';
+    setPrevVoci([
+      {
+        id: 'v-1',
+        voceCodice: 'MANUT_ORDINARIA',
+        descrizione: 'Manutenzione ordinaria e compenso gestione',
+        tabellaMillesimaleId: tabellaDefault,
+        importoEuro: '',
+      },
+      {
+        id: 'v-2',
+        voceCodice: 'PULIZIA_SCALE',
+        descrizione: 'Servizio pulizia periodica scale e atrio',
+        tabellaMillesimaleId: tabellaDefault,
+        importoEuro: '',
+      },
+      {
+        id: 'v-3',
+        voceCodice: 'LUCE_COMUNE',
+        descrizione: 'Fornitura elettrica e servizi comuni',
+        tabellaMillesimaleId: tabellaDefault,
+        importoEuro: '',
+      },
+    ]);
     setPrevNoteInput('');
     setPrevErroreForm(null);
     setModaleAttiva('nuovo-preventivo');
@@ -885,42 +1462,32 @@ function AdminContabilitaContenuto() {
     setPrevErroreForm(null);
 
     try {
-      const c1 = prevImportoOrdinarioEuro.trim() ? euroToCents(prevImportoOrdinarioEuro) : 0;
-      const c2 = prevImportoPuliziaEuro.trim() ? euroToCents(prevImportoPuliziaEuro) : 0;
-      const c3 = prevImportoUtenzeEuro.trim() ? euroToCents(prevImportoUtenzeEuro) : 0;
+      const vociInput: {
+        codiceVoce: string;
+        categoria: string;
+        descrizione: string;
+        importoPrevistoCent: number;
+        criterioChiPaga: CriterioChiPaga;
+        tabellaMillesimaleId: string | null;
+      }[] = [];
 
-      const vociInput = [
-        c1 > 0
-          ? {
-              codiceVoce: 'MANUT_ORDINARIA',
-              categoria: 'Manutenzione ordinaria parti comuni',
-              descrizione: 'Manutenzione ordinaria e compenso gestione',
-              importoPrevistoCent: c1,
-              criterioChiPaga: 'TUTTI' as CriterioChiPaga,
-              tabellaMillesimaleId: spesaTabellaId || null,
-            }
-          : null,
-        c2 > 0
-          ? {
-              codiceVoce: 'PULIZIA_SCALE',
-              categoria: 'Pulizia e igiene parti comuni',
-              descrizione: 'Servizio pulizia periodica scale e atrio',
-              importoPrevistoCent: c2,
-              criterioChiPaga: 'TUTTI' as CriterioChiPaga,
-              tabellaMillesimaleId: spesaTabellaId || null,
-            }
-          : null,
-        c3 > 0
-          ? {
-              codiceVoce: 'LUCE_COMUNE',
-              categoria: 'Energia elettrica parti comuni',
-              descrizione: 'Fornitura elettrica e servizi comuni',
-              importoPrevistoCent: c3,
-              criterioChiPaga: 'TUTTI' as CriterioChiPaga,
-              tabellaMillesimaleId: spesaTabellaId || null,
-            }
-          : null,
-      ].filter((v): v is NonNullable<typeof v> => v !== null);
+      for (const riga of prevVoci) {
+        const testoImp = riga.importoEuro.trim();
+        if (!testoImp) continue;
+        const cent = euroToCents(testoImp);
+        if (cent <= 0) continue;
+        const voceCat =
+          vociCatalogo.find((v) => v.codice === riga.voceCodice) ??
+          VOCI_SPESA_CATALOGO_DEFAULT.find((v) => v.codice === riga.voceCodice);
+        vociInput.push({
+          codiceVoce: riga.voceCodice,
+          categoria: voceCat?.nome ?? riga.voceCodice,
+          descrizione: riga.descrizione.trim() || voceCat?.nome || riga.voceCodice,
+          importoPrevistoCent: cent,
+          criterioChiPaga: 'TUTTI',
+          tabellaMillesimaleId: riga.tabellaMillesimaleId || spesaTabellaId || null,
+        });
+      }
 
       if (vociInput.length === 0) {
         setPrevErroreForm('Inserisci almeno una voce di spesa con importo maggiore di zero.');
@@ -994,9 +1561,21 @@ function AdminContabilitaContenuto() {
   };
 
   const apriModaleEmettiRate = () => {
+    if (!esercizioAttivo?.id) {
+      toast.show({
+        tone: 'warning',
+        message: 'Apri prima un esercizio contabile.',
+      });
+      apriModaleApriEsercizio();
+      return;
+    }
     if (preventivi.length > 0 && !ratePreventivoId) {
       setRatePreventivoId(preventivi[0]?.id ?? '');
     }
+    if (tabelleMillesimali.length > 0 && !rateTabellaId) {
+      setRateTabellaId(tabelleMillesimali[0]?.id ?? '');
+    }
+    setRateCadenzaMesi('AUTO');
     setRateOverrideBozza(false);
     setRateMotivoOverride('');
     setRateDeliberaOverride('');
@@ -1015,35 +1594,23 @@ function AdminContabilitaContenuto() {
     if (rateOverrideBozza) {
       if (rateMotivoOverride.trim().length < 3) {
         setRateErroreForm(
-          'Specificare una motivazione di almeno 3 caratteri per l’emissione in acconto provvisorio (RC-D4, T16).',
+          'Specificare una motivazione di almeno 3 caratteri per l’emissione in acconto provvisorio.',
         );
         return;
       }
       if (rateDeliberaOverride.trim().length < 2) {
         setRateErroreForm(
-          'Specificare gli estremi della delibera assembleare di riferimento (almeno 2 caratteri, RC-D4, T16).',
+          'Specificare gli estremi della delibera assembleare di riferimento (almeno 2 caratteri).',
         );
         return;
       }
     }
 
     const numRate = Math.max(1, Math.min(12, parseInt(rateNumeroScadenze, 10) || 4));
-    const dataBase = new Date(`${ratePrimaScadenza}T12:00:00Z`);
-    if (isNaN(dataBase.getTime())) {
+    if (!scadenzeRatePreview || scadenzeRatePreview.scadenze.length !== numRate) {
       setRateErroreForm('Inserisci una data di prima scadenza valida (gg/mm/aaaa).');
       return;
     }
-
-    const scadenzeRate = Array.from({ length: numRate }, (_, idx) => {
-      const d = new Date(dataBase);
-      d.setUTCMonth(d.getUTCMonth() + idx * Math.max(1, Math.floor(12 / numRate)));
-      const iso = d.toISOString().slice(0, 10);
-      return {
-        numeroRata: idx + 1,
-        descrizione: `Rata ${idx + 1}/${numRate} Esercizio ${esercizioAttivo.anno}`,
-        dataScadenza: iso,
-      };
-    });
 
     setOperazioneInCorso(true);
     setRateErroreForm(null);
@@ -1052,8 +1619,8 @@ function AdminContabilitaContenuto() {
         condominioId: condominio.id,
         esercizioId: esercizioAttivo.id,
         preventivoId: prevId,
-        tabellaMillesimaleId: spesaTabellaId || null,
-        scadenzeRate,
+        tabellaMillesimaleId: rateTabellaId || spesaTabellaId || null,
+        scadenzeRate: scadenzeRatePreview.scadenze,
         emessaConOverride: rateOverrideBozza,
         motivoOverride: rateOverrideBozza ? rateMotivoOverride.trim() : null,
         deliberaOverride: rateOverrideBozza ? rateDeliberaOverride.trim() : null,
@@ -1076,9 +1643,20 @@ function AdminContabilitaContenuto() {
     }
   };
 
-  const apriModaleRegistraIncasso = () => {
-    setIncassoImportoEuro('');
+  const apriModaleRegistraIncasso = (prefill?: { unitaId?: string; importoCent?: number }) => {
+    const unitaScelta = prefill?.unitaId || incassoUnitaId || unitaCondominio[0]?.id || '';
+    if (unitaScelta) {
+      setIncassoUnitaId(unitaScelta);
+    }
+    const residenteDefault = unitaScelta ? (mappaResidentePerUnita.get(unitaScelta)?.nome ?? '') : '';
+    setIncassoPagatoreNome(residenteDefault);
+    setIncassoImportoEuro(
+      prefill?.importoCent && prefill.importoCent > 0
+        ? (prefill.importoCent / 100).toFixed(2).replace('.', ',')
+        : '',
+    );
     setIncassoDataValuta(oggiIso());
+    setIncassoMetodo('BONIFICO');
     setIncassoCro('');
     setIncassoCausale('');
     setIncassoOrdine('FIFO');
@@ -1141,9 +1719,7 @@ function AdminContabilitaContenuto() {
   const apriDettaglioBollettino = async (boll: IBollettino) => {
     if (!condominio?.id) return;
     setBollettinoSelezionato(boll);
-    setRettificaNuovoTotaleEuro(
-      (boll.totale_centesimi / 100).toFixed(2).replace('.', ','),
-    );
+    setRettificaNuovoTotaleEuro((boll.totale_centesimi / 100).toFixed(2).replace('.', ','));
     setRettificaMotivo('');
     setRettificaErrore(null);
     setModaleAttiva('dettaglio-bollettino');
@@ -1168,8 +1744,7 @@ function AdminContabilitaContenuto() {
     const m = registro.find((item) => item.movimento.id === targetId);
     if (m) {
       setSchedaAttiva('registro');
-      setDettaglio({ tipo: 'movimento', riga: m });
-      setModaleAttiva('dettaglio-generico');
+      void apriDettaglioMovimento(m);
       return;
     }
     const p = preventivi.find((item) => item.id === targetId);
@@ -1185,6 +1760,7 @@ function AdminContabilitaContenuto() {
       setDettaglio({ tipo: 'rata', rata: r });
       setModaleAttiva('dettaglio-generico');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetId, bollettini, registro, preventivi, rateTestate]);
 
   const handleVerificaEEmettiBollettino = async () => {
@@ -1234,10 +1810,49 @@ function AdminContabilitaContenuto() {
     }
   };
 
+  const handleConfermaEmettiTuttiInBozza = async () => {
+    if (
+      operazioneInCorso ||
+      !condominio?.id ||
+      !profilo?.id ||
+      bollettiniInBozzaOVerificati.length === 0
+    ) {
+      setConfermaEmettiTuttiAperto(false);
+      return;
+    }
+    setOperazioneInCorso(true);
+    try {
+      const esito = await services.contabilita.emettiBollettiniInBlocco({
+        condominioId: condominio.id,
+        bollettinoIds: bollettiniInBozzaOVerificati.map((b) => b.id),
+        confermatoDa: profilo.id,
+      });
+      setConfermaEmettiTuttiAperto(false);
+      toast.show({
+        tone: esito.falliti.length > 0 ? 'warning' : 'success',
+        message:
+          esito.falliti.length > 0
+            ? `Emessi ${esito.emessi.length} bollettini, ${esito.falliti.length} non elaborati.`
+            : `Emessi in blocco ${esito.emessi.length} bollettini.`,
+      });
+      await caricaDati(esercizioAttivo?.id);
+    } catch (err) {
+      setConfermaEmettiTuttiAperto(false);
+      toast.show({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Errore durante l’emissione in blocco.',
+      });
+    } finally {
+      setOperazioneInCorso(false);
+    }
+  };
+
   const handleRettificaBollettino = async () => {
     if (operazioneInCorso || !condominio?.id || !bollettinoSelezionato) return;
     if (rettificaMotivo.trim().length < 3) {
-      setRettificaErrore('Specifica una motivazione valida di almeno 3 caratteri per la rettifica (RC-E4, RC-N5).');
+      setRettificaErrore(
+        'Specifica una motivazione valida di almeno 3 caratteri per la rettifica.',
+      );
       return;
     }
     let nuovoTotaleCent = 0;
@@ -1248,7 +1863,7 @@ function AdminContabilitaContenuto() {
       return;
     }
     if (nuovoTotaleCent <= 0) {
-      setRettificaErrore('L’importo totale del bollettino rettificato deve essere maggiore di zero (RC-E4).');
+      setRettificaErrore('L’importo totale del bollettino rettificato deve essere maggiore di zero.');
       return;
     }
 
@@ -1260,6 +1875,7 @@ function AdminContabilitaContenuto() {
         condominioId: condominio.id,
         nuovoTotaleCent,
         motivoRettifica: rettificaMotivo.trim(),
+        statoOriginalePostRettifica: 'RETTIFICATO',
         autoreId: profilo?.id ?? null,
       });
       setModaleAttiva(null);
@@ -1275,6 +1891,156 @@ function AdminContabilitaContenuto() {
     } finally {
       setOperazioneInCorso(false);
     }
+  };
+
+  const handleInviaSollecitoBollettino = async (boll: IBollettino) => {
+    if (operazioneInCorso || !condominio?.id) return;
+    const importoResiduo = Math.max(
+      0,
+      boll.totale_centesimi - (boll.importo_pagato_centesimi ?? 0),
+    );
+    const unitaId = righeBollettinoSelezionato[0]?.unita_id ?? mappaUnitaPerBollettino.get(boll.id);
+    if (importoResiduo <= 0 || !unitaId) {
+      toast.show({
+        tone: 'warning',
+        message: 'Impossibile associare il bollettino a una unità per il sollecito.',
+      });
+      return;
+    }
+
+    setOperazioneInCorso(true);
+    try {
+      const res = await services.contabilita.inviaSollecitoMorosita({
+        condominioId: condominio.id,
+        unitaId,
+        utenteId: boll.destinatario_utente_id,
+        importoScadutoCent: importoResiduo,
+        livelloGravita: 1,
+        nomeCondominio: condominio.nome,
+      });
+      toast.show({
+        tone: 'success',
+        message: res.notificaInviata
+          ? `Sollecito inviato a ${risolviDestinatarioBollettino(boll)}.`
+          : 'Sollecito registrato in archivio.',
+      });
+    } catch (err) {
+      toast.show({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Impossibile inviare il sollecito.',
+      });
+    } finally {
+      setOperazioneInCorso(false);
+    }
+  };
+
+  const handleInviaSollecitoDebitore = async (debitore: RiepilogoMorositaSoggetto) => {
+    if (operazioneInCorso || !condominio?.id || !debitore.unitaIds[0]) return;
+    setOperazioneInCorso(true);
+    try {
+      const res = await services.contabilita.inviaSollecitoMorosita({
+        condominioId: condominio.id,
+        unitaId: debitore.unitaIds[0],
+        utenteId: debitore.utenteId,
+        importoScadutoCent: debitore.totaleEsigibileCent,
+        livelloGravita: debitore.anzianitaMassimaGiorni >= 180 ? 3 : 2,
+        nomeCondominio: condominio.nome,
+      });
+      setModaleAttiva(null);
+      toast.show({
+        tone: 'success',
+        message: res.notificaInviata
+          ? `Sollecito inviato a ${debitore.nomeSoggetto}.`
+          : 'Sollecito registrato nello storico.',
+      });
+    } catch (err) {
+      toast.show({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Errore invio sollecito.',
+      });
+    } finally {
+      setOperazioneInCorso(false);
+    }
+  };
+
+  const handleEsportaRegistroCsv = () => {
+    const intestazioni = ['N.', 'Data', 'Descrizione', 'Tipo', 'Natura', 'Fattura', 'Stato', 'Importo EUR'];
+    const righe = righeRegistroFiltrate.map((r) => {
+      const cent = centDi(r);
+      return [
+        String(r.movimento.numero_progressivo ?? ''),
+        formattaDataItaliana(r.movimento.data),
+        r.movimento.descrizione ?? '',
+        r.movimento.segno === '+' ? 'Entrata' : 'Uscita',
+        r.movimento.storno_di_id
+          ? 'Storno'
+          : r.movimento.tag_spesa === 'STRAORDINARIA'
+            ? 'Straordinaria'
+            : 'Ordinaria',
+        r.movimento.numero_fattura ?? '',
+        r.giustificativo.spesaCompleta ? 'Completo' : 'Incompleto',
+        `${r.movimento.segno === '-' ? '-' : ''}${(cent / 100).toFixed(2).replace('.', ',')}`,
+      ];
+    });
+    const csv = generaCsvTabella(intestazioni, righe);
+    const ok = scaricaCsvBrowser(
+      `registro-contabile-${esercizioAttivo?.anno ?? 'export'}.csv`,
+      csv,
+    );
+    toast.show({
+      tone: ok ? 'success' : 'info',
+      message: ok
+        ? `Esportate ${righe.length} scritture contabili in CSV.`
+        : 'Esportazione CSV disponibile dalla versione Web.',
+    });
+  };
+
+  const handleEsportaBollettiniCsv = () => {
+    const oggi = oggiIso();
+    const intestazioni = ['Avviso', 'Scadenza', 'Destinatario', 'Causale', 'Stato', 'Totale EUR', 'Versato EUR'];
+    const righe = bollettiniFiltrati.map((b) => [
+      `${b.numero_progressivo}/${b.anno}`,
+      formattaDataItaliana(b.data_scadenza),
+      risolviDestinatarioBollettino(b),
+      b.causale_versamento ?? '',
+      badgeStatoBollettino(b.stato, b.data_scadenza, oggi).label,
+      (b.totale_centesimi / 100).toFixed(2).replace('.', ','),
+      ((b.importo_pagato_centesimi ?? 0) / 100).toFixed(2).replace('.', ','),
+    ]);
+    const csv = generaCsvTabella(intestazioni, righe);
+    const ok = scaricaCsvBrowser(
+      `bollettini-${esercizioAttivo?.anno ?? 'export'}.csv`,
+      csv,
+    );
+    toast.show({
+      tone: ok ? 'success' : 'info',
+      message: ok
+        ? `Esportati ${righe.length} bollettini in CSV.`
+        : 'Esportazione CSV disponibile dalla versione Web.',
+    });
+  };
+
+  const handleEsportaDebitoriCsv = () => {
+    const debitori = (analisiMorosita?.perSoggetto ?? []).filter((s) => s.totaleEsigibileCent > 0);
+    const intestazioni = ['Soggetto', 'Unità', 'Anzianità gg', 'Rate aperte', 'Morosità Esigibile EUR'];
+    const righe = debitori.map((d) => [
+      d.nomeSoggetto,
+      d.unitaIds.map((id) => mappaUnitaLabel.get(id) ?? id).join('; '),
+      String(d.anzianitaMassimaGiorni),
+      String(d.numeroCreditiAperti),
+      (d.totaleEsigibileCent / 100).toFixed(2).replace('.', ','),
+    ]);
+    const csv = generaCsvTabella(intestazioni, righe);
+    const ok = scaricaCsvBrowser(
+      `morosita-${esercizioAttivo?.anno ?? 'export'}.csv`,
+      csv,
+    );
+    toast.show({
+      tone: ok ? 'success' : 'info',
+      message: ok
+        ? `Esportate ${righe.length} posizioni debitorie in CSV.`
+        : 'Esportazione CSV disponibile dalla versione Web.',
+    });
   };
 
   const handleAggiornaStatoRecupero = async (
@@ -1326,8 +2092,6 @@ function AdminContabilitaContenuto() {
         esercizioId: esercizioAttivo.id,
         autoreId: profilo?.id ?? null,
       });
-      // La nota sintetica la scrive l'amministratore: il testo precompilato non si inserisce nel campo.
-      // Prima si ricaricano i dati, poi si avvisa: il messaggio arriva con la pagina già aggiornata.
       await caricaDati(esercizioAttivo.id, { silenzioso: true });
       toast.show({
         tone: 'success',
@@ -1421,7 +2185,7 @@ function AdminContabilitaContenuto() {
           <View style={styles.cellaImpilata}>
             <Badge
               status={r.giustificativo.spesaCompleta ? 'completato' : 'warning'}
-              label={r.giustificativo.spesaCompleta ? 'Completo' : 'Incompleto'}
+              label={r.giustificativo.spesaCompleta ? 'Allegato OK' : 'Senza allegato'}
             />
             {r.inElencoControlloFuoriConto ? (
               <Text style={styles.testoSecondario}>Fuori c/c (cassa)</Text>
@@ -1429,7 +2193,7 @@ function AdminContabilitaContenuto() {
           </View>
         ),
         mobile: 'status',
-        minWidth: 140,
+        minWidth: 145,
         weight: 2,
       },
       {
@@ -1439,8 +2203,19 @@ function AdminContabilitaContenuto() {
         cell: (r) => {
           const cent =
             r.movimento.importo_centesimi ?? Math.round(Number(r.movimento.importo ?? 0) * 100);
-          const prefisso = r.movimento.segno === '+' ? '+ ' : '- ';
-          return `${prefisso}${formattaCentsItaliano(cent, true)}`;
+          const isEntrata = r.movimento.segno === '+';
+          const prefisso = isEntrata ? '+ ' : '- ';
+          return (
+            <Text
+              style={[
+                styles.importoCella,
+                isEntrata ? styles.importoEntrata : styles.importoUscita,
+              ]}
+              numberOfLines={1}
+            >
+              {`${prefisso}${formattaCentsItaliano(cent, true)}`}
+            </Text>
+          );
         },
         minWidth: 130,
         weight: 2,
@@ -1500,7 +2275,11 @@ function AdminContabilitaContenuto() {
         key: 'totale',
         header: 'Totale Previsto',
         align: 'end',
-        cell: (p) => formattaCentsItaliano(p.totale_previsto_centesimi, true),
+        cell: (p) => (
+          <Text style={styles.importoCella} numberOfLines={1}>
+            {formattaCentsItaliano(p.totale_previsto_centesimi, true)}
+          </Text>
+        ),
         minWidth: 140,
         weight: 2,
       },
@@ -1560,7 +2339,11 @@ function AdminContabilitaContenuto() {
                 acc + (d.importo_dovuto_centesimi ?? Math.round(Number(d.importo_dovuto ?? 0) * 100)),
               0,
             );
-          return formattaCentsItaliano(cent, true);
+          return (
+            <Text style={styles.importoCella} numberOfLines={1}>
+              {formattaCentsItaliano(cent, true)}
+            </Text>
+          );
         },
         minWidth: 140,
         weight: 2,
@@ -1570,11 +2353,12 @@ function AdminContabilitaContenuto() {
   );
 
   // 3. Colonne Bollettini & Incassi
-  const colonneBollettini: readonly DataColumn<IBollettino>[] = useMemo(
-    () => [
+  const colonneBollettini: readonly DataColumn<IBollettino>[] = useMemo(() => {
+    const oggi = oggiIso();
+    return [
       {
         key: 'progressivo',
-        header: 'Avviso / Anno',
+        header: 'Avviso / Scadenza',
         cell: (b) => (
           <View style={styles.cellaImpilata}>
             <Text style={styles.testoEvidenza}>
@@ -1594,7 +2378,7 @@ function AdminContabilitaContenuto() {
         header: 'Destinatario e Causale',
         cell: (b) => (
           <View style={styles.cellaImpilata}>
-            <Text style={styles.testoPrimario}>{b.intestazione_destinatario}</Text>
+            <Text style={styles.testoPrimario}>{risolviDestinatarioBollettino(b)}</Text>
             <Text style={styles.testoSecondario}>
               {b.causale_versamento ?? 'Quota condominiale ordinaria'}
             </Text>
@@ -1607,25 +2391,37 @@ function AdminContabilitaContenuto() {
         key: 'stato',
         header: 'Stato Bollettino',
         cell: (b) => {
-          const st = badgeStatoBollettino(b.stato);
+          const st = badgeStatoBollettino(b.stato, b.data_scadenza, oggi);
           return <Badge status={st.status} label={st.label} />;
         },
         mobile: 'status',
-        minWidth: 140,
+        minWidth: 150,
         weight: 2,
       },
       {
         key: 'totale',
-        header: 'Importo Totale',
+        header: 'Importo / Versato',
         align: 'end',
-        cell: (b) => formattaCentsItaliano(b.totale_centesimi, true),
-        minWidth: 140,
+        cell: (b) => {
+          const versato = b.importo_pagato_centesimi ?? 0;
+          return (
+            <View style={styles.cellaImpilataDestra}>
+              <Text style={styles.importoCella} numberOfLines={1}>
+                {formattaCentsItaliano(b.totale_centesimi, true)}
+              </Text>
+              {versato > 0 && versato < b.totale_centesimi ? (
+                <Text style={styles.testoSecondario} numberOfLines={1}>
+                  Versato {formattaCentsItaliano(versato, true)}
+                </Text>
+              ) : null}
+            </View>
+          );
+        },
+        minWidth: 150,
         weight: 2,
       },
-    ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [condominio?.id],
-  );
+    ];
+  }, [risolviDestinatarioBollettino]);
 
   // 4. Colonne Morosità & Recupero (Scadenziario art. 1129 + Debitori art. 63 disp. att. c.c.)
   const colonneScadenziario: readonly DataColumn<VoceScadenziarioRecuperoRow>[] = useMemo(
@@ -1692,12 +2488,15 @@ function AdminContabilitaContenuto() {
         key: 'importo',
         header: 'Credito Esigibile',
         align: 'end',
-        cell: (s) => formattaCentsItaliano(s.record.importo_esigibile_centesimi, true),
+        cell: (s) => (
+          <Text style={styles.importoCella} numberOfLines={1}>
+            {formattaCentsItaliano(s.record.importo_esigibile_centesimi, true)}
+          </Text>
+        ),
         minWidth: 140,
         weight: 2,
       },
     ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [mappaUnitaLabel],
   );
 
@@ -1765,7 +2564,11 @@ function AdminContabilitaContenuto() {
         key: 'scaduto',
         header: 'Morosità Esigibile',
         align: 'end',
-        cell: (d) => formattaCentsItaliano(d.totaleEsigibileCent, true),
+        cell: (d) => (
+          <Text style={[styles.importoCella, styles.importoUscita]} numberOfLines={1}>
+            {formattaCentsItaliano(d.totaleEsigibileCent, true)}
+          </Text>
+        ),
         minWidth: 150,
         weight: 2,
       },
@@ -1797,7 +2600,11 @@ function AdminContabilitaContenuto() {
         key: 'consuntivo',
         header: 'Quota Consuntivo',
         align: 'end',
-        cell: (c) => formattaCentsItaliano(c.quota_consuntivo_centesimi, true),
+        cell: (c) => (
+          <Text style={styles.importoCella} numberOfLines={1}>
+            {formattaCentsItaliano(c.quota_consuntivo_centesimi, true)}
+          </Text>
+        ),
         minWidth: 140,
         weight: 2,
       },
@@ -1805,7 +2612,11 @@ function AdminContabilitaContenuto() {
         key: 'versato',
         header: 'Rate Versate',
         align: 'end',
-        cell: (c) => formattaCentsItaliano(c.rate_versate_centesimi, true),
+        cell: (c) => (
+          <Text style={styles.importoCella} numberOfLines={1}>
+            {formattaCentsItaliano(c.rate_versate_centesimi, true)}
+          </Text>
+        ),
         minWidth: 140,
         weight: 2,
       },
@@ -1815,11 +2626,21 @@ function AdminContabilitaContenuto() {
         align: 'end',
         cell: (c) => {
           const cent = c.saldo_conguaglio_centesimi;
-          return cent > 0
-            ? `Debito ${formattaCentsItaliano(cent, true)}`
-            : cent < 0
-              ? `Credito ${formattaCentsItaliano(Math.abs(cent), true)}`
-              : formattaCentsItaliano(0, true);
+          return (
+            <Text
+              style={[
+                styles.importoCella,
+                cent > 0 ? styles.importoUscita : cent < 0 ? styles.importoEntrata : undefined,
+              ]}
+              numberOfLines={1}
+            >
+              {cent > 0
+                ? `Debito ${formattaCentsItaliano(cent, true)}`
+                : cent < 0
+                  ? `Credito ${formattaCentsItaliano(Math.abs(cent), true)}`
+                  : formattaCentsItaliano(0, true)}
+            </Text>
+          );
         },
         minWidth: 160,
         weight: 2,
@@ -1878,12 +2699,22 @@ function AdminContabilitaContenuto() {
             }}
           >
             <View style={styles.barraFiltri}>
-              <SearchBar
-                label="Cerca nel registro contabile"
-                placeholder="Cerca per descrizione, fattura, delibera o progressivo..."
-                value={ricercaRegistro}
-                onChangeText={setRicercaRegistro}
-              />
+              <View style={styles.barraAzioniLista}>
+                <View style={styles.campoRicercaFlessibile}>
+                  <SearchBar
+                    label="Cerca nel registro contabile"
+                    placeholder="Cerca per descrizione, fattura, delibera o progressivo..."
+                    value={ricercaRegistro}
+                    onChangeText={setRicercaRegistro}
+                  />
+                </View>
+                <Button
+                  variant="secondary"
+                  icon="download"
+                  label="Esporta CSV"
+                  onPress={handleEsportaRegistroCsv}
+                />
+              </View>
               <View style={styles.rigaDateFiltro}>
                 <View style={styles.colFiltroData}>
                   <DatePicker
@@ -1910,6 +2741,7 @@ function AdminContabilitaContenuto() {
               <FilterChips
                 label="Filtra movimenti per tipologia"
                 allLabel="Tutti i movimenti"
+                multiple
                 options={OPZIONI_FILTRO_REGISTRO}
                 value={filtroChipRegistro}
                 onChange={setFiltroChipRegistro}
@@ -1921,10 +2753,7 @@ function AdminContabilitaContenuto() {
               columns={colonneRegistro}
               rows={righeRegistroFiltrate}
               getRowKey={(r) => r.movimento.id}
-              onRowPress={(r) => {
-                setDettaglio({ tipo: 'movimento', riga: r });
-                setModaleAttiva('dettaglio-generico');
-              }}
+              onRowPress={(r) => void apriDettaglioMovimento(r)}
               getRowLabel={(r) =>
                 `Movimento #${r.movimento.numero_progressivo ?? ''} ${r.movimento.descrizione}`
               }
@@ -1943,7 +2772,7 @@ function AdminContabilitaContenuto() {
       },
       {
         key: 'preventivi',
-        label: 'Preventivi',
+        label: 'Preventivi e Rate',
         icon: 'calculator',
         content: (
           <View style={styles.sezioneImpilata}>
@@ -2011,7 +2840,7 @@ function AdminContabilitaContenuto() {
       },
       {
         key: 'bollettini',
-        label: 'Bollettini',
+        label: 'Bollettini e Incassi',
         icon: 'receipt',
         content: (
           <Card
@@ -2019,15 +2848,41 @@ function AdminContabilitaContenuto() {
             action={{
               label: 'Registra incasso',
               icon: 'plus',
-              onPress: apriModaleRegistraIncasso,
+              onPress: () => apriModaleRegistraIncasso(),
             }}
           >
             <View style={styles.barraFiltri}>
-              <SearchBar
-                label="Cerca bollettino"
-                placeholder="Cerca per destinatario, numero avviso o causale..."
-                value={ricercaBollettini}
-                onChangeText={setRicercaBollettini}
+              <View style={styles.barraAzioniLista}>
+                <View style={styles.campoRicercaFlessibile}>
+                  <SearchBar
+                    label="Cerca bollettino"
+                    placeholder="Cerca per destinatario, numero avviso o causale..."
+                    value={ricercaBollettini}
+                    onChangeText={setRicercaBollettini}
+                  />
+                </View>
+                {bollettiniInBozzaOVerificati.length > 0 ? (
+                  <Button
+                    variant="primary"
+                    icon="check"
+                    label={`Emetti tutte le bozze (${bollettiniInBozzaOVerificati.length})`}
+                    onPress={() => setConfermaEmettiTuttiAperto(true)}
+                  />
+                ) : null}
+                <Button
+                  variant="secondary"
+                  icon="download"
+                  label="Esporta CSV"
+                  onPress={handleEsportaBollettiniCsv}
+                />
+              </View>
+              <FilterChips
+                label="Filtra bollettini per stato"
+                allLabel="Tutti gli avvisi"
+                multiple
+                options={OPZIONI_FILTRO_BOLLETTINI}
+                value={filtroStatoBollettini}
+                onChange={setFiltroStatoBollettini}
               />
             </View>
 
@@ -2037,16 +2892,16 @@ function AdminContabilitaContenuto() {
               rows={bollettiniFiltrati}
               getRowKey={(b) => b.id}
               getRowLabel={(b) =>
-                `Bollettino ${b.numero_progressivo}/${b.anno} - ${b.intestazione_destinatario}`
+                `Bollettino ${b.numero_progressivo}/${b.anno} - ${risolviDestinatarioBollettino(b)}`
               }
               onRowPress={(b) => void apriDettaglioBollettino(b)}
               empty={{
                 title: 'Nessun bollettino disponibile',
                 description:
-                  'I bollettini vengono generati automaticamente con l’emissione del piano rate oppure registrati manualmente.',
+                  'I bollettini vengono generati automaticamente con l’emissione del piano rate oppure registrati tramite incasso manuale.',
                 action: {
                   label: 'Registra incasso manuale',
-                  onPress: apriModaleRegistraIncasso,
+                  onPress: () => apriModaleRegistraIncasso(),
                 },
               }}
             />
@@ -2095,7 +2950,14 @@ function AdminContabilitaContenuto() {
               />
             </Card>
 
-            <Card title="Prospetto Debitori e Solidarietà nel Subentro (Art. 63 c. 4 disp. att. c.c.)">
+            <Card
+              title="Prospetto Debitori e Solidarietà nel Subentro (Art. 63 c. 4 disp. att. c.c.)"
+              action={{
+                label: 'Esporta CSV',
+                icon: 'download',
+                onPress: handleEsportaDebitoriCsv,
+              }}
+            >
               <ResponsiveDataView<RiepilogoMorositaSoggetto>
                 label="Prospetto debitori morosi con solidarietà subentro"
                 columns={colonneDebitori}
@@ -2129,7 +2991,6 @@ function AdminContabilitaContenuto() {
               action={{
                 label: 'Ricalcola rendiconto e conguagli',
                 icon: 'refresh-cw',
-                // Restituisce la promessa: il pulsante mostra lo spinner già al clic.
                 onPress: () => handleRedigiRendicontoEConguagli(),
                 loading: ricalcoloInCorso,
                 disabled: ricalcoloInCorso,
@@ -2188,6 +3049,36 @@ function AdminContabilitaContenuto() {
               />
             </Card>
 
+            <Card title="Fondi Speciali e Accantonamenti (Art. 1135 c.c.)">
+              {fondi.length === 0 ? (
+                <EmptyState
+                  icon="piggy-bank"
+                  title="Nessun fondo speciale attivo"
+                  description="I fondi accantonati (fondo cassa, lavori straordinari, TFR) appariranno qui con il relativo saldo aggiornato."
+                />
+              ) : (
+                <View style={styles.grigliaDocumentiRendiconto}>
+                  {fondi.map((f) => (
+                    <View key={f.fondo.id} style={styles.boxDocRendiconto}>
+                      <View style={styles.rigaIntestazioneDoc}>
+                        <Text style={styles.testoEvidenza}>{f.fondo.nome}</Text>
+                        <Badge
+                          status={f.fondo.stato === 'CHIUSO' ? 'chiuso' : 'aperto'}
+                          label={f.fondo.stato === 'CHIUSO' ? 'Chiuso' : 'Attivo'}
+                        />
+                      </View>
+                      <Text style={styles.importoCella}>
+                        {formattaCentsItaliano(f.fondo.saldo_attuale_centesimi ?? 0, true)}
+                      </Text>
+                      <Text style={styles.testoSecondario}>
+                        Tipologia: {f.fondo.tipo}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </Card>
+
             <Card title="Prospetto Conguagli per Unità Immobiliare">
               <ResponsiveDataView<IConguaglioUnita>
                 label="Prospetto conguagli per unità immobiliare"
@@ -2220,6 +3111,7 @@ function AdminContabilitaContenuto() {
     [
       analisiMorosita?.perSoggetto,
       bollettiniFiltrati,
+      bollettiniInBozzaOVerificati.length,
       colonneBollettini,
       colonneConguagli,
       colonneDebitori,
@@ -2231,14 +3123,18 @@ function AdminContabilitaContenuto() {
       filtroChipRegistro,
       filtroDataA,
       filtroDataDa,
+      filtroStatoBollettini,
+      fondi,
       kpiContabili,
       mappaUnitaLabel,
       notaSinteticaInput,
       preventivi,
       rateTestate,
+      ricalcoloInCorso,
       ricercaBollettini,
       ricercaRegistro,
       righeRegistroFiltrate,
+      risolviDestinatarioBollettino,
       scadenziarioRecupero,
       statoDocumentiRendiconto,
     ],
@@ -2249,18 +3145,42 @@ function AdminContabilitaContenuto() {
     titolo: string;
     descrizione: string;
     campi: { etichetta: string; valore: string }[];
-    azioni: { label: string; icon: 'rotate-ccw' | 'check' | 'shield-alert'; onPress: () => void }[];
+    azioni: { label: string; icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link'; onPress: () => void | Promise<unknown> }[];
   } => {
     const vuoto = { titolo: 'Dettaglio', descrizione: '', campi: [], azioni: [] };
     if (!dettaglio) return vuoto;
-    const chiudiEEsegui = (fn: () => void) => () => {
+    const chiudiEEsegui = (fn: () => void | Promise<unknown>) => () => {
       setModaleAttiva(null);
-      fn();
+      return fn();
     };
     switch (dettaglio.tipo) {
       case 'movimento': {
         const { movimento: m, giustificativo } = dettaglio.riga;
         const cent = m.importo_centesimi ?? Math.round(Number(m.importo ?? 0) * 100);
+        const azioni: {
+          label: string;
+          icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link';
+          onPress: () => void | Promise<unknown>;
+        }[] = [];
+        if (m.doc_allegato_id) {
+          azioni.push({
+            label: 'Apri giustificativo',
+            icon: 'external-link',
+            onPress: () => apriGiustificativoMovimento(m.doc_allegato_id as string),
+          });
+        }
+        if (!m.storno_di_id && m.stato_spesa !== 'STORNATA') {
+          azioni.push({
+            label: 'Modifica / Allega file',
+            icon: 'pencil',
+            onPress: () => apriModaleModificaMovimento(dettaglio.riga),
+          });
+          azioni.push({
+            label: 'Storna movimento',
+            icon: 'rotate-ccw',
+            onPress: () => apriModaleStorno(dettaglio.riga),
+          });
+        }
         return {
           titolo: `Movimento #${m.numero_progressivo ?? '—'}`,
           descrizione: m.descrizione ?? 'Scrittura del registro cronologico di contabilità.',
@@ -2280,17 +3200,9 @@ function AdminContabilitaContenuto() {
               valore: `${m.segno === '+' ? '+ ' : '- '}${formattaCentsItaliano(cent, true)}`,
             },
             { etichetta: 'Fattura', valore: m.numero_fattura ?? '—' },
-            { etichetta: 'Giustificativo', valore: giustificativo.spesaCompleta ? 'Completo' : 'Incompleto' },
+            { etichetta: 'Giustificativo', valore: giustificativo.spesaCompleta ? 'Allegato presente' : 'Senza allegato' },
           ],
-          azioni: m.storno_di_id
-            ? []
-            : [
-                {
-                  label: 'Storna movimento',
-                  icon: 'rotate-ccw',
-                  onPress: () => apriModaleStorno(dettaglio.riga),
-                },
-              ],
+          azioni,
         };
       }
       case 'preventivo': {
@@ -2349,20 +3261,20 @@ function AdminContabilitaContenuto() {
         const gg = s.valutazione.giorniMancantiAlLimite ?? 0;
         const azioni: {
           label: string;
-          icon: 'rotate-ccw' | 'check' | 'shield-alert';
-          onPress: () => void;
+          icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link';
+          onPress: () => void | Promise<unknown>;
         }[] = [];
         if (s.record.stato === 'DA_AVVIARE') {
           azioni.push({
             label: 'Avvia recupero',
-            icon: 'shield-alert',
-            onPress: chiudiEEsegui(() => void handleAggiornaStatoRecupero(s, 'AVVIATO')),
+            icon: 'alert-triangle',
+            onPress: chiudiEEsegui(() => handleAggiornaStatoRecupero(s, 'AVVIATO')),
           });
         } else if (s.record.stato !== 'CHIUSO') {
           azioni.push({
             label: 'Chiudi pratica',
             icon: 'check',
-            onPress: chiudiEEsegui(() => void handleAggiornaStatoRecupero(s, 'CHIUSO')),
+            onPress: chiudiEEsegui(() => handleAggiornaStatoRecupero(s, 'CHIUSO')),
           });
         }
         return {
@@ -2398,7 +3310,26 @@ function AdminContabilitaContenuto() {
             { etichetta: 'Posizioni aperte', valore: `${d.numeroCreditiAperti} rate` },
             { etichetta: 'Morosità esigibile', valore: formattaCentsItaliano(d.totaleEsigibileCent, true) },
           ],
-          azioni: [],
+          azioni: d.unitaIds[0]
+            ? [
+                {
+                  label: 'Invia sollecito',
+                  icon: 'mail',
+                  onPress: () => handleInviaSollecitoDebitore(d),
+                },
+                {
+                  label: 'Registra incasso',
+                  icon: 'check',
+                  onPress: () => {
+                    setModaleAttiva(null);
+                    apriModaleRegistraIncasso({
+                      unitaId: d.unitaIds[0],
+                      importoCent: d.totaleEsigibileCent,
+                    });
+                  },
+                },
+              ]
+            : [],
         };
       }
       case 'conguaglio': {
@@ -2430,6 +3361,59 @@ function AdminContabilitaContenuto() {
     }
   })();
 
+  const { isMobile, isTablet } = useBreakpoint();
+  const kpiInUnaRiga = !isMobile && !isTablet;
+  const statoEsBadge = badgeStatoEsercizio(esercizioAttivo);
+
+  const passiEsercizio = useMemo(
+    () => [
+      {
+        key: 'preventivo',
+        label: '1. Preventivo',
+        fatto: preventivi.length > 0,
+        onPress: () => {
+          setSchedaAttiva('preventivi');
+          if (preventivi.length === 0) apriModaleNuovoPreventivo();
+        },
+      },
+      {
+        key: 'approva',
+        label: '2. Approva',
+        fatto: preventivi.some((p) => p.stato === 'APPROVATO'),
+        onPress: () => setSchedaAttiva('preventivi'),
+      },
+      {
+        key: 'rate',
+        label: '3. Piano rate',
+        fatto: rateTestate.length > 0,
+        onPress: () => {
+          setSchedaAttiva('preventivi');
+          if (rateTestate.length === 0 && preventivi.length > 0) apriModaleEmettiRate();
+        },
+      },
+      {
+        key: 'bollettini',
+        label: '4. Bollettini',
+        fatto: bollettini.some((b) => b.stato === 'EMESSO' || b.stato === 'PARZIALMENTE_PAGATO' || b.stato === 'PAGATO'),
+        onPress: () => setSchedaAttiva('bollettini'),
+      },
+      {
+        key: 'spese',
+        label: '5. Spese',
+        fatto: registro.some((r) => r.movimento.segno === '-'),
+        onPress: () => setSchedaAttiva('registro'),
+      },
+      {
+        key: 'rendiconto',
+        label: '6. Rendiconto',
+        fatto: Boolean(esercizioAttivo?.riepilogo_finanziario_json) && conguagli.length > 0,
+        onPress: () => setSchedaAttiva('rendiconto'),
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [bollettini, conguagli.length, esercizioAttivo?.riepilogo_finanziario_json, preventivi, rateTestate.length, registro],
+  );
+
   return (
     <View style={styles.pagina}>
       {registroEspanso ? (
@@ -2439,10 +3423,7 @@ function AdminContabilitaContenuto() {
           ricerca={ricercaRegistro}
           onRicerca={setRicercaRegistro}
           onIndietro={() => setRegistroEspanso(false)}
-          onDettaglio={(r) => {
-            setDettaglio({ tipo: 'movimento', riga: r });
-            setModaleAttiva('dettaglio-generico');
-          }}
+          onDettaglio={(r) => void apriDettaglioMovimento(r)}
           onStorna={apriModaleStorno}
           onModifica={apriModaleModificaMovimento}
           onNuovaSpesa={apriModaleRegistraSpesa}
@@ -2455,103 +3436,200 @@ function AdminContabilitaContenuto() {
         title="Contabilità e Bilanci"
         subtitle={
           condominio
-            ? `Gestione patrimoniale, registro cronologico, bollettini e rendiconto per ${condominio.nome}.`
+            ? `${condominio.nome} — Visione unica su cassa, rate, spese, morosità e rendiconto.`
             : 'Gestione patrimoniale, registro cronologico, bollettini e rendiconto.'
         }
-        secondaryAction={{
-          label: 'Emetti rate',
-          icon: 'calculator',
-          onPress: apriModaleEmettiRate,
-        }}
-        action={{
-          label: 'Nuova spesa',
-          icon: 'plus',
-          onPress: apriModaleRegistraSpesa,
-        }}
+        secondaryAction={
+          esercizioAttivo
+            ? {
+                label: 'Emetti rate',
+                icon: 'calculator',
+                onPress: apriModaleEmettiRate,
+              }
+            : undefined
+        }
+        action={
+          esercizioAttivo
+            ? {
+                label: 'Nuova spesa',
+                icon: 'plus',
+                onPress: apriModaleRegistraSpesa,
+              }
+            : {
+                label: 'Apri esercizio',
+                icon: 'plus',
+                onPress: apriModaleApriEsercizio,
+              }
+        }
       />
 
-      {/* Selettore esercizio contabile attivo */}
+      {/* Barra compatta Esercizio Contabile + Percorso guidato */}
       {opzioniEsercizi.length > 0 ? (
         <Card style={styles.cardSelettoreEsercizio}>
           <View style={styles.rigaEsercizio}>
             <View style={styles.badgeIconaTitolo}>
-              <Icon name="calculator" size="card" color={colors.brand.navy} />
+              <Icon name="calculator" size="action" color={colors.brand.navy} />
               <View style={styles.testoEsercizioBox}>
-                <Text style={styles.testoEvidenza}>
-                  Esercizio Contabile {esercizioAttivo?.anno ?? ''}
-                </Text>
+                <View style={styles.rigaTitoloEsercizio}>
+                  <Text style={styles.testoEvidenza}>
+                    Esercizio {esercizioAttivo?.anno ?? ''}
+                  </Text>
+                  <Badge status={statoEsBadge.status} label={statoEsBadge.label} />
+                </View>
                 <Text style={styles.testoSecondario}>
-                  Periodo:{' '}
                   {esercizioAttivo
                     ? `${formattaDataItaliana(esercizioAttivo.data_inizio)} — ${formattaDataItaliana(esercizioAttivo.data_fine)}`
                     : 'Non configurato'}
                 </Text>
               </View>
             </View>
-            <View style={styles.selettoreEsercizioInput}>
-              <Select
-                label="Esercizio di riferimento"
-                options={opzioniEsercizi}
-                value={esercizioAttivo?.id ?? ''}
-                onChange={(val) => {
-                  setEsercizioSelezionatoId(val);
-                  void caricaDati(val);
-                }}
+            <View style={styles.selettoreEsercizioControlli}>
+              <View style={styles.selettoreEsercizioInput}>
+                <Select
+                  label="Anno contabile"
+                  options={opzioniEsercizi}
+                  value={esercizioAttivo?.id ?? ''}
+                  onChange={(val) => {
+                    setEsercizioSelezionatoId(val);
+                    void caricaDati(val);
+                  }}
+                />
+              </View>
+              <Button
+                variant="secondary"
+                icon="plus"
+                label="Nuovo esercizio"
+                onPress={apriModaleApriEsercizio}
               />
             </View>
           </View>
+
+          <View style={styles.barraStepper}>
+            {passiEsercizio.map((passo) => (
+              <Pressable
+                key={passo.key}
+                accessibilityRole="button"
+                accessibilityLabel={`${passo.label}: ${passo.fatto ? 'completato' : 'da completare'}`}
+                onPress={passo.onPress}
+                style={({ pressed }) => [
+                  styles.pillPasso,
+                  passo.fatto && styles.pillPassoFatto,
+                  pressed && styles.pillPassoPressed,
+                ]}
+              >
+                <Icon
+                  name={passo.fatto ? 'circle-check' : 'clock'}
+                  size="indicator"
+                  color={passo.fatto ? colors.semantic.success.foreground : colors.text.secondary}
+                />
+                <Text
+                  style={[styles.pillPassoTesto, passo.fatto && styles.pillPassoTestoFatto]}
+                  numberOfLines={1}
+                >
+                  {passo.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </Card>
+      ) : !caricamento ? (
+        <Card style={styles.cardSelettoreEsercizio}>
+          <EmptyState
+            icon="calculator"
+            title="Nessun esercizio contabile aperto"
+            description="Apri il primo esercizio annuale per questo condominio per registrare spese, creare preventivi, generare rate ed emettere bollettini."
+            action={{
+              label: 'Apri esercizio contabile',
+              onPress: apriModaleApriEsercizio,
+            }}
+          />
         </Card>
       ) : null}
 
-      {/* 2. Quattro StatCard ufficiali conformi a palette e contrasto WCAG AA */}
-      <View style={styles.grigliaStat}>
-        <View style={styles.statCol}>
-          <StatCard
-            tile="navy"
-            icon="wallet"
-            title="Saldo di Cassa Attuale"
-            value={formattaCentsItaliano(kpiContabili.saldoCassaCent, true)}
-            description={`Entrate ${formattaCentsItaliano(kpiContabili.totaleEntrateCent, true)} · Uscite ${formattaCentsItaliano(kpiContabili.totaleUsciteCent, true)}`}
-            loading={caricamento}
-          />
+      {/* 2. Striscia compatta a 4 KPI: 1 riga su Desktop, 2x2 su Tablet/Mobile */}
+      <View style={kpiInUnaRiga ? styles.grigliaStatDesktop : styles.grigliaStatMobile}>
+        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+          <View style={styles.kpiHeader}>
+            <View style={[styles.kpiIconBox, styles.kpiIconNavy]}>
+              <Icon name="wallet" size="indicator" color={colors.surface} />
+            </View>
+            <Text style={styles.kpiTitolo} numberOfLines={2}>
+              Saldo di Cassa
+            </Text>
+          </View>
+          <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
+            {caricamento ? '—' : formattaCentsItaliano(kpiContabili.saldoCassaCent, true)}
+          </Text>
+          <Text style={styles.kpiSub} numberOfLines={2}>
+            +{formattaCentsItaliano(kpiContabili.totaleEntrateCent, true)} · -
+            {formattaCentsItaliano(kpiContabili.totaleUsciteCent, true)}
+          </Text>
         </View>
 
-        <View style={styles.statCol}>
-          <StatCard
-            tile="teal"
-            icon="badge-percent"
-            title="Riscossione Rate Esercizio"
-            value={`${kpiContabili.percRiscossione}%`}
-            description={`Incassati ${formattaCentsItaliano(kpiContabili.totaleIncassatoRateCent, true)} su ${formattaCentsItaliano(kpiContabili.totaleDovutoRateCent, true)}`}
-            loading={caricamento}
-          />
+        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+          <View style={styles.kpiHeader}>
+            <View style={[styles.kpiIconBox, styles.kpiIconTeal]}>
+              <Icon name="badge-percent" size="indicator" color={colors.surface} />
+            </View>
+            <Text style={styles.kpiTitolo} numberOfLines={2}>
+              Riscossione Rate
+            </Text>
+          </View>
+          <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
+            {caricamento ? '—' : `${kpiContabili.percRiscossione}%`}
+          </Text>
+          <Text style={styles.kpiSub} numberOfLines={2}>
+            Incassati {formattaCentsItaliano(kpiContabili.totaleIncassatoRateCent, true)} su{' '}
+            {formattaCentsItaliano(kpiContabili.totaleDovutoRateCent, true)}
+          </Text>
         </View>
 
-        <View style={styles.statCol}>
-          <StatCard
-            tile="navy"
-            icon="alert-triangle"
-            title="Morosità Scadute"
-            value={formattaCentsItaliano(kpiContabili.morositaScadutaCent, true)}
-            description={
-              kpiContabili.numeroMorosi > 0
-                ? `${kpiContabili.numeroMorosi} posizioni aperte (${kpiContabili.alertCritici180gg} alert art. 1129)`
-                : 'Nessuna morosità scaduta oltre termine'
-            }
-            status={kpiContabili.morositaScadutaCent > 0 ? 'scaduto' : 'pagato'}
-            loading={caricamento}
-          />
+        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+          <View style={styles.kpiHeader}>
+            <View
+              style={[
+                styles.kpiIconBox,
+                kpiContabili.morositaScadutaCent > 0 ? styles.kpiIconError : styles.kpiIconNavy,
+              ]}
+            >
+              <Icon name="alert-triangle" size="indicator" color={colors.surface} />
+            </View>
+            <Text style={styles.kpiTitolo} numberOfLines={2}>
+              Da Incassare
+            </Text>
+          </View>
+          <Text
+            style={[
+              styles.kpiValore,
+              tabularNumbers,
+              kpiContabili.morositaScadutaCent > 0 && styles.importoUscita,
+            ]}
+            numberOfLines={1}
+          >
+            {caricamento ? '—' : formattaCentsItaliano(kpiContabili.totaleDaIncassareCent, true)}
+          </Text>
+          <Text style={styles.kpiSub} numberOfLines={2}>
+            {kpiContabili.morositaScadutaCent > 0
+              ? `Scaduto ${formattaCentsItaliano(kpiContabili.morositaScadutaCent, true)} (${kpiContabili.numeroMorosi} morosi)`
+              : 'Nessuna quota scaduta'}
+          </Text>
         </View>
 
-        <View style={styles.statCol}>
-          <StatCard
-            tile="violet"
-            icon="piggy-bank"
-            title="Fondi Speciali Accantonati"
-            value={formattaCentsItaliano(kpiContabili.totaleFondiCent, true)}
-            description={`${kpiContabili.numeroFondiAttivi} fondi attivi ex art. 1135 c.c.`}
-            loading={caricamento}
-          />
+        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+          <View style={styles.kpiHeader}>
+            <View style={[styles.kpiIconBox, styles.kpiIconViolet]}>
+              <Icon name="piggy-bank" size="indicator" color={colors.surface} />
+            </View>
+            <Text style={styles.kpiTitolo} numberOfLines={2}>
+              Fondi Accantonati
+            </Text>
+          </View>
+          <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
+            {caricamento ? '—' : formattaCentsItaliano(kpiContabili.totaleFondiCent, true)}
+          </Text>
+          <Text style={styles.kpiSub} numberOfLines={2}>
+            {kpiContabili.numeroFondiAttivi} fondi attivi
+          </Text>
         </View>
       </View>
 
@@ -2581,6 +3659,90 @@ function AdminContabilitaContenuto() {
       )}
 
       {/* ====================================================================
+       * MODALE 0: "Apri nuovo esercizio" (B-05)
+       * ==================================================================== */}
+      <Modal
+        visible={modaleAttiva === 'apri-esercizio'}
+        onClose={() => setModaleAttiva(null)}
+        title="Apri nuovo esercizio contabile"
+        description="Imposta anno, periodo di gestione e saldi iniziali di conto corrente e cassa contanti."
+        dismissible={!operazioneInCorso}
+        actions={
+          <ModalActions>
+            <Button
+              variant="secondary"
+              label="Annulla"
+              onPress={() => setModaleAttiva(null)}
+              disabled={operazioneInCorso}
+            />
+            <Button
+              variant="primary"
+              label="Apri esercizio"
+              icon="check"
+              onPress={() => handleConfermaApriEsercizio()}
+              loading={operazioneInCorso}
+            />
+          </ModalActions>
+        }
+      >
+        <View style={styles.formModale}>
+          {apriEsErrore ? <Alert tone="error" message={apriEsErrore} /> : null}
+
+          <Input
+            label="Anno contabile *"
+            placeholder="Es. 2026"
+            value={apriEsAnno}
+            onChangeText={(txt) => {
+              setApriEsAnno(txt);
+              const n = parseInt(txt, 10);
+              if (Number.isFinite(n) && n >= 2000 && n <= 2100) {
+                setApriEsDataInizio(`${n}-01-01`);
+                setApriEsDataFine(`${n}-12-31`);
+              }
+            }}
+          />
+
+          <View style={styles.rigaDoppia}>
+            <View style={styles.colInput}>
+              <DatePicker
+                label="Data inizio esercizio"
+                value={daIso(apriEsDataInizio)}
+                onChange={(d) => setApriEsDataInizio(aIso(d))}
+                required
+              />
+            </View>
+            <View style={styles.colInput}>
+              <DatePicker
+                label="Data fine esercizio"
+                value={daIso(apriEsDataFine)}
+                onChange={(d) => setApriEsDataFine(aIso(d))}
+                required
+              />
+            </View>
+          </View>
+
+          <View style={styles.rigaDoppia}>
+            <View style={styles.colInput}>
+              <Input
+                label="Saldo iniziale c/c (€)"
+                placeholder="0,00"
+                value={apriEsSaldoContoEuro}
+                onChangeText={setApriEsSaldoContoEuro}
+              />
+            </View>
+            <View style={styles.colInput}>
+              <Input
+                label="Saldo iniziale cassa contanti (€)"
+                placeholder="0,00"
+                value={apriEsSaldoCassaEuro}
+                onChangeText={setApriEsSaldoCassaEuro}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ====================================================================
        * MODALE 1: "Registra spesa" (Nessun ScrollView annidato!)
        * ==================================================================== */}
       <Modal
@@ -2589,6 +3751,7 @@ function AdminContabilitaContenuto() {
         title="Registra spesa"
         description="Inserisci il movimento nel registro cronologico e calcola il riparto millesimale automatico."
         dismissible={!operazioneInCorso}
+        maxWidth={660}
         actions={
           <ModalActions>
             <Button
@@ -2601,7 +3764,7 @@ function AdminContabilitaContenuto() {
               variant="primary"
               label="Registra e ripartisci"
               icon="check"
-              onPress={() => void handleConfermaRegistraSpesa()}
+              onPress={() => handleConfermaRegistraSpesa()}
               loading={operazioneInCorso}
             />
           </ModalActions>
@@ -2657,13 +3820,95 @@ function AdminContabilitaContenuto() {
             onChange={(val) => setSpesaChiPaga(val as CriterioChiPaga)}
           />
 
-          {opzioniTabelleSelect.length > 0 ? (
+          {spesaChiPaga !== 'PERSONALIZZATO' && opzioniTabelleSelect.length > 0 ? (
             <Select
               label="Tabella millesimale applicata"
               options={opzioniTabelleSelect}
               value={spesaTabellaId}
               onChange={setSpesaTabellaId}
             />
+          ) : null}
+
+          {spesaChiPaga === 'PALAZZO_SCALA' ? (
+            <View style={styles.boxSubForm}>
+              <Text style={styles.testoEvidenza}>Ambito Palazzo / Scala</Text>
+              {opzioniPalazziSelect.length > 0 ? (
+                <Select
+                  label="Palazzo *"
+                  options={opzioniPalazziSelect}
+                  value={spesaPalazzoId}
+                  onChange={(val) => {
+                    setSpesaPalazzoId(val);
+                    setSpesaScalaId('');
+                  }}
+                />
+              ) : (
+                <Alert tone="warning" message="Nessun palazzo configurato nella struttura condominiale." />
+              )}
+              {opzioniScaleSelect.length > 0 ? (
+                <Select
+                  label="Scala / Colonna (opzionale)"
+                  options={opzioniScaleSelect}
+                  value={spesaScalaId}
+                  onChange={setSpesaScalaId}
+                />
+              ) : null}
+            </View>
+          ) : null}
+
+          {spesaChiPaga === 'PERSONALIZZATO' ? (
+            <View style={styles.boxSubForm}>
+              <Text style={styles.testoEvidenza}>Estremi della deroga ai sensi di legge</Text>
+              <View style={styles.rigaDoppia}>
+                <View style={styles.colInput}>
+                  <Select
+                    label="Tipo atto autorizzativo"
+                    options={OPZIONI_TIPO_ATTO_DEROGA}
+                    value={spesaDerogaTipo}
+                    onChange={(val) => setSpesaDerogaTipo(val as AttoDerogaTipo)}
+                  />
+                </View>
+                <View style={styles.colInput}>
+                  <DatePicker
+                    label="Data atto"
+                    value={daIso(spesaDerogaData)}
+                    onChange={(d) => setSpesaDerogaData(aIso(d))}
+                  />
+                </View>
+              </View>
+              <Input
+                label="Numero delibera / articolo regolamento"
+                placeholder="Es. Verbale punto 4 del 15/09/2026"
+                value={spesaDerogaNumero}
+                onChangeText={setSpesaDerogaNumero}
+              />
+              <Input
+                label="Motivazione della deroga *"
+                placeholder="Es. Spesa esclusiva balconi o terrazza a livello"
+                value={spesaDerogaMotivazione}
+                onChangeText={setSpesaDerogaMotivazione}
+              />
+              <Text style={styles.testoSecondario}>
+                Seleziona le unità coinvolte (ripartizione in quote uguali tra le selezionate):
+              </Text>
+              <View style={styles.listaCheckUnita}>
+                {unitaCondominio.map((u) => {
+                  const sel = spesaUnitaCustomIds.includes(u.id);
+                  return (
+                    <Checkbox
+                      key={u.id}
+                      checked={sel}
+                      onChange={(checked) =>
+                        setSpesaUnitaCustomIds((prev) =>
+                          checked ? [...prev, u.id] : prev.filter((id) => id !== u.id),
+                        )
+                      }
+                      label={u.label}
+                    />
+                  );
+                })}
+              </View>
+            </View>
           ) : null}
 
           <Select
@@ -2691,6 +3936,30 @@ function AdminContabilitaContenuto() {
               />
             </View>
           </View>
+
+          <FileUpload
+            label="Giustificativo di spesa (opzionale — PDF, PNG, JPEG)"
+            accept={['application/pdf', 'image/png', 'image/jpeg']}
+            helperText="Puoi allegare subito la fattura o la ricevuta; in mancanza la spesa viene comunque registrata e potrai allegarla in seguito."
+            files={spesaAllegatoFiles}
+            onFilesSelected={(pickedList) => {
+              const first = pickedList[0];
+              if (!first) return;
+              setSpesaAllegatoPicked(first);
+              setSpesaAllegatoFiles([
+                {
+                  id: `${first.name}-${Date.now()}`,
+                  name: first.name,
+                  size: first.size,
+                  status: 'completato',
+                },
+              ]);
+            }}
+            onRemove={() => {
+              setSpesaAllegatoFiles([]);
+              setSpesaAllegatoPicked(null);
+            }}
+          />
         </View>
       </Modal>
 
@@ -2715,7 +3984,7 @@ function AdminContabilitaContenuto() {
               variant="destructive"
               label="Conferma storno"
               icon="rotate-ccw"
-              onPress={() => void handleConfermaStorno()}
+              onPress={() => handleConfermaStorno()}
               loading={operazioneInCorso}
             />
           </ModalActions>
@@ -2740,17 +4009,26 @@ function AdminContabilitaContenuto() {
       </Modal>
 
       {/* ====================================================================
-       * MODALE SUPPORTO: "Modifica movimento" (solo dati descrittivi)
+       * MODALE SUPPORTO: "Modifica movimento" (dati descrittivi e giustificativo)
        * ==================================================================== */}
       <Modal
         visible={modaleAttiva === 'modifica-movimento'}
         onClose={() => setModaleAttiva(null)}
-        title={movimentoInModifica ? `Modifica movimento #${movimentoInModifica.movimento.numero_progressivo ?? ''}` : 'Modifica movimento'}
-        description="Puoi correggere i dati descrittivi. Per cambiare importo o data usa lo storno e registra un nuovo movimento."
+        title={
+          movimentoInModifica
+            ? `Modifica movimento #${movimentoInModifica.movimento.numero_progressivo ?? ''}`
+            : 'Modifica movimento'
+        }
+        description="Puoi aggiornare i dati descrittivi e allegare il giustificativo. Per cambiare importo o data usa lo storno e registra un nuovo movimento."
         dismissible={!operazioneInCorso}
         actions={
           <ModalActions>
-            <Button variant="secondary" label="Annulla" onPress={() => setModaleAttiva(null)} disabled={operazioneInCorso} />
+            <Button
+              variant="secondary"
+              label="Annulla"
+              onPress={() => setModaleAttiva(null)}
+              disabled={operazioneInCorso}
+            />
             <Button
               variant="primary"
               label="Salva modifiche"
@@ -2769,26 +4047,53 @@ function AdminContabilitaContenuto() {
             </Text>
           ) : null}
           <Input label="Descrizione *" value={modDescrizione} onChangeText={setModDescrizione} />
-          <Input label="Numero fattura" value={modFattura} onChangeText={setModFattura} placeholder="Es. 2026/145" />
+          <Input
+            label="Numero fattura"
+            value={modFattura}
+            onChangeText={setModFattura}
+            placeholder="Es. 2026/145"
+          />
           <Input
             label="Delibera di riferimento"
             value={modDelibera}
             onChangeText={setModDelibera}
             placeholder="Es. Assemblea del 12/03/2026, punto 4"
           />
+          <FileUpload
+            label="Allega o sostituisci giustificativo (PDF, PNG, JPEG)"
+            accept={['application/pdf', 'image/png', 'image/jpeg']}
+            files={modAllegatoFiles}
+            onFilesSelected={(pickedList) => {
+              const first = pickedList[0];
+              if (!first) return;
+              setModAllegatoPicked(first);
+              setModAllegatoFiles([
+                {
+                  id: `${first.name}-${Date.now()}`,
+                  name: first.name,
+                  size: first.size,
+                  status: 'completato',
+                },
+              ]);
+            }}
+            onRemove={() => {
+              setModAllegatoFiles([]);
+              setModAllegatoPicked(null);
+            }}
+          />
         </View>
       </Modal>
 
       {/* ====================================================================
-       * MODALE 2: "Nuovo preventivo"
+       * MODALE 2: "Nuovo preventivo" (Voci dinamiche per B-10)
        * ==================================================================== */}
       <Modal
         visible={modaleAttiva === 'nuovo-preventivo'}
         onClose={() => setModaleAttiva(null)}
         title="Nuovo preventivo"
-        description="Definisci gli stanziamenti previsionali per le macro-categorie dell'esercizio."
+        description="Definisci le voci di spesa previsionali dell'esercizio e la relativa tabella di riparto."
         dismissible={!operazioneInCorso}
-        maxWidth={640}
+        maxWidth={680}
         actions={
           <ModalActions>
             <Button
@@ -2801,7 +4106,7 @@ function AdminContabilitaContenuto() {
               variant="primary"
               label="Salva preventivo in bozza"
               icon="check"
-              onPress={() => void handleConfermaNuovoPreventivo()}
+              onPress={() => handleConfermaNuovoPreventivo()}
               loading={operazioneInCorso}
             />
           </ModalActions>
@@ -2810,26 +4115,126 @@ function AdminContabilitaContenuto() {
         <View style={styles.formModale}>
           {prevErroreForm ? <Alert tone="error" message={prevErroreForm} /> : null}
 
-          <Input
-            label="Manutenzione ordinaria e gestione (€)"
-            placeholder="4.800,00"
-            value={prevImportoOrdinarioEuro}
-            onChangeText={setPrevImportoOrdinarioEuro}
-          />
+          {prevVoci.map((riga, idx) => (
+            <View key={riga.id} style={styles.boxSubForm}>
+              <View style={styles.rigaIntestazioneDoc}>
+                <Text style={styles.testoEvidenza}>Voce di spesa #{idx + 1}</Text>
+                {prevVoci.length > 1 ? (
+                  <Button
+                    variant="text"
+                    icon="trash-2"
+                    label="Rimuovi"
+                    onPress={() =>
+                      setPrevVoci((prev) => prev.filter((item) => item.id !== riga.id))
+                    }
+                  />
+                ) : null}
+              </View>
 
-          <Input
-            label="Pulizia e igiene parti comuni (€)"
-            placeholder="3.200,00"
-            value={prevImportoPuliziaEuro}
-            onChangeText={setPrevImportoPuliziaEuro}
-          />
+              <View style={styles.rigaDoppia}>
+                <View style={styles.colInput}>
+                  <Select
+                    label="Voce catalogo"
+                    options={opzioniVociSpesa}
+                    value={riga.voceCodice}
+                    onChange={(cod) => {
+                      const nomeVoce =
+                        vociCatalogo.find((v) => v.codice === cod)?.nome ??
+                        VOCI_SPESA_CATALOGO_DEFAULT.find((v) => v.codice === cod)?.nome ??
+                        cod;
+                      setPrevVoci((prev) =>
+                        prev.map((item) =>
+                          item.id === riga.id
+                            ? { ...item, voceCodice: cod, descrizione: nomeVoce }
+                            : item,
+                        ),
+                      );
+                    }}
+                  />
+                </View>
+                <View style={styles.colInput}>
+                  <Input
+                    label="Importo previsto (€) *"
+                    placeholder="Es. 3.200,00"
+                    value={riga.importoEuro}
+                    onChangeText={(val) =>
+                      setPrevVoci((prev) =>
+                        prev.map((item) =>
+                          item.id === riga.id ? { ...item, importoEuro: val } : item,
+                        ),
+                      )
+                    }
+                  />
+                </View>
+              </View>
 
-          <Input
-            label="Utenze ed energia elettrica (€)"
-            placeholder="2.000,00"
-            value={prevImportoUtenzeEuro}
-            onChangeText={setPrevImportoUtenzeEuro}
-          />
+              <View style={styles.rigaDoppia}>
+                <View style={styles.colInput}>
+                  <Input
+                    label="Descrizione voce"
+                    value={riga.descrizione}
+                    onChangeText={(val) =>
+                      setPrevVoci((prev) =>
+                        prev.map((item) =>
+                          item.id === riga.id ? { ...item, descrizione: val } : item,
+                        ),
+                      )
+                    }
+                  />
+                </View>
+                {opzioniTabelleSelect.length > 0 ? (
+                  <View style={styles.colInput}>
+                    <Select
+                      label="Tabella riparto"
+                      options={opzioniTabelleSelect}
+                      value={riga.tabellaMillesimaleId || spesaTabellaId}
+                      onChange={(tabId) =>
+                        setPrevVoci((prev) =>
+                          prev.map((item) =>
+                            item.id === riga.id ? { ...item, tabellaMillesimaleId: tabId } : item,
+                          ),
+                        )
+                      }
+                    />
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ))}
+
+          <View style={styles.rigaAzioniPreventivo}>
+            <Button
+              variant="secondary"
+              icon="plus"
+              label="Aggiungi voce di spesa"
+              onPress={() => {
+                const defaultVoce = VOCI_SPESA_CATALOGO_DEFAULT[0];
+                setPrevVoci((prev) => [
+                  ...prev,
+                  {
+                    id: `v-${Date.now()}-${prev.length + 1}`,
+                    voceCodice: defaultVoce?.codice ?? 'ALTRO',
+                    descrizione: defaultVoce?.nome ?? 'Nuova voce di bilancio',
+                    tabellaMillesimaleId: spesaTabellaId || tabelleMillesimali[0]?.id || '',
+                    importoEuro: '',
+                  },
+                ]);
+              }}
+            />
+            <Text style={[styles.testoEvidenza, tabularNumbers]}>
+              Totale:{' '}
+              {formattaCentsItaliano(
+                prevVoci.reduce((acc, r) => {
+                  try {
+                    return acc + (r.importoEuro.trim() ? Math.max(0, euroToCents(r.importoEuro)) : 0);
+                  } catch {
+                    return acc;
+                  }
+                }, 0),
+                true,
+              )}
+            </Text>
+          </View>
 
           <Textarea
             label="Note esplicative al preventivo"
@@ -2861,7 +4266,7 @@ function AdminContabilitaContenuto() {
               variant="primary"
               label="Conferma approvazione"
               icon="check"
-              onPress={() => void handleConfermaApprovaPreventivo()}
+              onPress={() => handleConfermaApprovaPreventivo()}
               loading={operazioneInCorso}
             />
           </ModalActions>
@@ -2892,7 +4297,7 @@ function AdminContabilitaContenuto() {
       </Modal>
 
       {/* ====================================================================
-       * MODALE SUPPORTO: "Emetti rate"
+       * MODALE SUPPORTO: "Emetti rate" (B-17 con tabella e cadenza esplicita)
        * ==================================================================== */}
       <Modal
         visible={modaleAttiva === 'emetti-rate'}
@@ -2900,6 +4305,7 @@ function AdminContabilitaContenuto() {
         title="Emetti piano rate e bollettini"
         description="Ripartisci il preventivo in scadenze periodiche con quadratura al centesimo e genera i bollettini."
         dismissible={!operazioneInCorso}
+        maxWidth={640}
         actions={
           <ModalActions>
             <Button
@@ -2912,7 +4318,7 @@ function AdminContabilitaContenuto() {
               variant="primary"
               label="Genera piano rate"
               icon="calculator"
-              onPress={() => void handleConfermaEmettiRate()}
+              onPress={() => handleConfermaEmettiRate()}
               loading={operazioneInCorso}
             />
           </ModalActions>
@@ -2935,23 +4341,59 @@ function AdminContabilitaContenuto() {
             />
           )}
 
+          {opzioniTabelleSelect.length > 0 ? (
+            <Select
+              label="Tabella millesimale per ripartizione quote"
+              options={opzioniTabelleSelect}
+              value={rateTabellaId || spesaTabellaId}
+              onChange={setRateTabellaId}
+            />
+          ) : null}
+
           <View style={styles.rigaDoppia}>
             <View style={styles.colInput}>
               <Input
-                label="Numero di rate dell'esercizio"
+                label="Numero di rate (1-12)"
                 placeholder="4"
                 value={rateNumeroScadenze}
                 onChangeText={setRateNumeroScadenze}
               />
             </View>
             <View style={styles.colInput}>
-              <DatePicker
-                label="Data scadenza 1ª rata"
-                value={daIso(ratePrimaScadenza)}
-                onChange={(data) => setRatePrimaScadenza(aIso(data))}
+              <Select
+                label="Cadenza scadenze"
+                options={OPZIONI_CADENZA_RATE}
+                value={String(rateCadenzaMesi)}
+                onChange={(val) =>
+                  setRateCadenzaMesi(
+                    val === 'AUTO' ? 'AUTO' : (Number(val) as CadenzaScadenzeInput),
+                  )
+                }
               />
             </View>
           </View>
+
+          <DatePicker
+            label="Data scadenza 1ª rata"
+            value={daIso(ratePrimaScadenza)}
+            onChange={(data) => setRatePrimaScadenza(aIso(data))}
+          />
+
+          {scadenzeRatePreview ? (
+            <View style={styles.riepilogoBollettinoBox}>
+              <Text style={styles.testoEvidenza}>
+                Anteprima scadenze ({scadenzeRatePreview.cadenzaEffettivaDescrizione})
+              </Text>
+              <Text style={styles.testoSecondario}>
+                {scadenzeRatePreview.scadenze
+                  .map((s) => `#${s.numeroRata}: ${formattaDataItaliana(s.dataScadenza)}`)
+                  .join('  ·  ')}
+              </Text>
+              {scadenzeRatePreview.avviso ? (
+                <Alert tone="warning" message={scadenzeRatePreview.avviso} />
+              ) : null}
+            </View>
+          ) : null}
 
           <Checkbox
             checked={ratePubblicaSubito}
@@ -2964,7 +4406,7 @@ function AdminContabilitaContenuto() {
             checked={rateOverrideBozza}
             onChange={setRateOverrideBozza}
             label="Emissione in acconto provvisorio (da preventivo non ancora approvato)"
-            helperText="Richiede motivazione tracciata nel registro di audit (RC-D4)."
+            helperText="Consente l'emissione in attesa di ratifica assembleare registrando la motivazione."
           />
 
           {rateOverrideBozza ? (
@@ -3007,7 +4449,7 @@ function AdminContabilitaContenuto() {
               variant="primary"
               label="Registra e imputa"
               icon="check"
-              onPress={() => void handleConfermaRegistraIncasso()}
+              onPress={() => handleConfermaRegistraIncasso()}
               loading={operazioneInCorso}
             />
           </ModalActions>
@@ -3021,7 +4463,13 @@ function AdminContabilitaContenuto() {
               label="Unità immobiliare di riferimento"
               options={opzioniUnitaSelect}
               value={incassoUnitaId}
-              onChange={setIncassoUnitaId}
+              onChange={(uId) => {
+                setIncassoUnitaId(uId);
+                if (!incassoDaTerzo) {
+                  const res = mappaResidentePerUnita.get(uId);
+                  if (res?.nome) setIncassoPagatoreNome(res.nome);
+                }
+              }}
             />
           ) : null}
 
@@ -3094,48 +4542,77 @@ function AdminContabilitaContenuto() {
       </Modal>
 
       {/* ====================================================================
-       * MODALE 4: "Dettaglio bollettino/rettifica"
+       * MODALE 4: "Dettaglio bollettino/rettifica" (B-11, B-12, B-18)
        * ==================================================================== */}
       <Modal
         visible={modaleAttiva === 'dettaglio-bollettino'}
         onClose={() => setModaleAttiva(null)}
-        title="Dettaglio bollettino e rettifica"
+        title="Dettaglio bollettino"
         description={
           bollettinoSelezionato
-            ? `Avviso #${bollettinoSelezionato.numero_progressivo}/${bollettinoSelezionato.anno} — ${bollettinoSelezionato.intestazione_destinatario}`
+            ? `Avviso #${bollettinoSelezionato.numero_progressivo}/${bollettinoSelezionato.anno} — ${risolviDestinatarioBollettino(bollettinoSelezionato)}`
             : 'Dettaglio e gestione stato del bollettino.'
         }
         dismissible={!operazioneInCorso}
-        maxWidth={620}
-        actions={
-          <ModalActions>
+        maxWidth={640}
+        actions={(() => {
+          if (!bollettinoSelezionato) {
+            return (
+              <ModalActions>
+                <Button variant="secondary" label="Chiudi" onPress={() => setModaleAttiva(null)} />
+              </ModalActions>
+            );
+          }
+          const st = bollettinoSelezionato.stato;
+          const isBozza = st === 'BOZZA' || st === 'VERIFICATO';
+          const isRettificabile = st === 'EMESSO' || st === 'PARZIALMENTE_PAGATO';
+          const isScaduto = isBollettinoScaduto(bollettinoSelezionato, oggiIso());
+          const bottoni: React.ReactElement<{ fullWidth?: boolean }>[] = [
             <Button
+              key="chiudi"
               variant="secondary"
               label="Chiudi"
               onPress={() => setModaleAttiva(null)}
               disabled={operazioneInCorso}
-            />
-            {bollettinoSelezionato &&
-            (bollettinoSelezionato.stato === 'BOZZA' ||
-              bollettinoSelezionato.stato === 'VERIFICATO') ? (
+            />,
+          ];
+          if (isScaduto) {
+            bottoni.push(
               <Button
+                key="sollecito"
+                variant="secondary"
+                icon="mail"
+                label="Invia sollecito"
+                onPress={() => handleInviaSollecitoBollettino(bollettinoSelezionato)}
+                loading={operazioneInCorso}
+              />,
+            );
+          }
+          if (isBozza) {
+            bottoni.push(
+              <Button
+                key="emetti"
                 variant="primary"
                 label="Verifica ed emetti"
                 icon="check"
-                onPress={() => void handleVerificaEEmettiBollettino()}
+                onPress={() => handleVerificaEEmettiBollettino()}
                 loading={operazioneInCorso}
-              />
-            ) : (
+              />,
+            );
+          } else if (isRettificabile) {
+            bottoni.push(
               <Button
+                key="rettifica"
                 variant="primary"
                 label="Emetti rettifica"
                 icon="refresh-cw"
-                onPress={() => void handleRettificaBollettino()}
+                onPress={() => handleRettificaBollettino()}
                 loading={operazioneInCorso}
-              />
-            )}
-          </ModalActions>
-        }
+              />,
+            );
+          }
+          return <ModalActions>{bottoni}</ModalActions>;
+        })()}
       >
         <View style={styles.formModale}>
           {rettificaErrore ? <Alert tone="error" message={rettificaErrore} /> : null}
@@ -3143,18 +4620,41 @@ function AdminContabilitaContenuto() {
           {bollettinoSelezionato ? (
             <View style={styles.riepilogoBollettinoBox}>
               <View style={styles.rigaIntestazioneDoc}>
-                <Text style={styles.testoEvidenza}>
+                <Text style={[styles.testoEvidenza, tabularNumbers]}>
                   Importo totale:{' '}
                   {formattaCentsItaliano(bollettinoSelezionato.totale_centesimi, true)}
                 </Text>
                 <Badge
-                  status={badgeStatoBollettino(bollettinoSelezionato.stato).status}
-                  label={badgeStatoBollettino(bollettinoSelezionato.stato).label}
+                  status={
+                    badgeStatoBollettino(
+                      bollettinoSelezionato.stato,
+                      bollettinoSelezionato.data_scadenza,
+                    ).status
+                  }
+                  label={
+                    badgeStatoBollettino(
+                      bollettinoSelezionato.stato,
+                      bollettinoSelezionato.data_scadenza,
+                    ).label
+                  }
                 />
               </View>
               <Text style={styles.testoSecondario}>
-                Scadenza: {formattaDataItaliana(bollettinoSelezionato.data_scadenza)} · IBAN:{' '}
-                {bollettinoSelezionato.iban_accredito ?? 'Conto condominiale'}
+                Destinatario: {risolviDestinatarioBollettino(bollettinoSelezionato)} · Scadenza:{' '}
+                {formattaDataItaliana(bollettinoSelezionato.data_scadenza)}
+              </Text>
+              <Text style={styles.testoSecondario}>
+                Versato:{' '}
+                {formattaCentsItaliano(bollettinoSelezionato.importo_pagato_centesimi ?? 0, true)} ·
+                Residuo:{' '}
+                {formattaCentsItaliano(
+                  Math.max(
+                    0,
+                    bollettinoSelezionato.totale_centesimi -
+                      (bollettinoSelezionato.importo_pagato_centesimi ?? 0),
+                  ),
+                  true,
+                )}
               </Text>
               <Text style={styles.testoSecondario}>
                 Causale: {bollettinoSelezionato.causale_versamento ?? 'Quota condominiale'}
@@ -3165,19 +4665,45 @@ function AdminContabilitaContenuto() {
                   {righeBollettinoSelezionato.map((riga) => (
                     <View key={riga.id} style={styles.rigaVoceBollettino}>
                       <Text style={styles.nomeVoceBollettino}>{riga.descrizione}</Text>
-                      <Text style={styles.prezzoVoceBollettino}>
+                      <Text style={[styles.prezzoVoceBollettino, tabularNumbers]}>
                         {formattaCentsItaliano(riga.importo_centesimi, true)}
                       </Text>
                     </View>
                   ))}
                 </View>
               ) : null}
+
+              {(bollettinoSelezionato.stato === 'EMESSO' ||
+                bollettinoSelezionato.stato === 'PARZIALMENTE_PAGATO') ? (
+                <View style={styles.rigaAzioniRapideBollettino}>
+                  <Button
+                    variant="secondary"
+                    icon="credit-card"
+                    label="Registra incasso per questo bollettino"
+                    onPress={() => {
+                      const residuo = Math.max(
+                        0,
+                        bollettinoSelezionato.totale_centesimi -
+                          (bollettinoSelezionato.importo_pagato_centesimi ?? 0),
+                      );
+                      const unitaId =
+                        righeBollettinoSelezionato[0]?.unita_id ??
+                        mappaUnitaPerBollettino.get(bollettinoSelezionato.id);
+                      setModaleAttiva(null);
+                      apriModaleRegistraIncasso({
+                        unitaId,
+                        importoCent: residuo,
+                      });
+                    }}
+                  />
+                </View>
+              ) : null}
             </View>
           ) : null}
 
           {bollettinoSelezionato &&
-          bollettinoSelezionato.stato !== 'BOZZA' &&
-          bollettinoSelezionato.stato !== 'VERIFICATO' ? (
+          (bollettinoSelezionato.stato === 'EMESSO' ||
+            bollettinoSelezionato.stato === 'PARZIALMENTE_PAGATO') ? (
             <View style={styles.sezioneRettifica}>
               <Input
                 label="Nuovo importo rettificato\u00A0(€)"
@@ -3187,7 +4713,7 @@ function AdminContabilitaContenuto() {
                 required
               />
               <Input
-                label="Motivo della rettifica (Audit)"
+                label="Motivo della rettifica"
                 placeholder="Es. Ricalcolo quota per subentro o sgravio deliberato"
                 value={rettificaMotivo}
                 onChangeText={setRettificaMotivo}
@@ -3206,34 +4732,77 @@ function AdminContabilitaContenuto() {
         onClose={() => setModaleAttiva(null)}
         title={contenutoDettaglio.titolo}
         description={contenutoDettaglio.descrizione}
-        maxWidth={620}
+        maxWidth={660}
         actions={
-          contenutoDettaglio.azioni[0] ? (
-            <ModalActions>
-              <Button variant="secondary" label="Chiudi" onPress={() => setModaleAttiva(null)} />
+          <ModalActions>
+            {[
               <Button
-                variant="primary"
-                label={contenutoDettaglio.azioni[0].label}
-                icon={contenutoDettaglio.azioni[0].icon}
-                onPress={contenutoDettaglio.azioni[0].onPress}
-              />
-            </ModalActions>
-          ) : (
-            <ModalActions>
-              <Button variant="secondary" label="Chiudi" onPress={() => setModaleAttiva(null)} />
-            </ModalActions>
-          )
+                key="chiudi"
+                variant="secondary"
+                label="Chiudi"
+                onPress={() => setModaleAttiva(null)}
+              />,
+              ...contenutoDettaglio.azioni.map((az) => (
+                <Button
+                  key={az.label}
+                  variant={az.icon === 'rotate-ccw' ? 'destructive' : 'primary'}
+                  label={az.label}
+                  icon={az.icon}
+                  onPress={az.onPress}
+                  loading={operazioneInCorso}
+                />
+              )),
+            ]}
+          </ModalActions>
         }
       >
-        <View style={styles.riepilogoBollettinoBox}>
-          {contenutoDettaglio.campi.map((campo) => (
-            <View key={campo.etichetta} style={styles.rigaDettaglioGenerico}>
-              <Text style={styles.etichettaDettaglio}>{campo.etichetta}</Text>
-              <Text style={styles.valoreDettaglio}>{campo.valore}</Text>
+        <View style={styles.formModale}>
+          <View style={styles.riepilogoBollettinoBox}>
+            {contenutoDettaglio.campi.map((campo) => (
+              <View key={campo.etichetta} style={styles.rigaDettaglioGenerico}>
+                <Text style={styles.etichettaDettaglio}>{campo.etichetta}</Text>
+                <Text style={styles.valoreDettaglio}>{campo.valore}</Text>
+              </View>
+            ))}
+          </View>
+
+          {dettaglio?.tipo === 'movimento' && dettaglio.riga.movimento.segno === '-' ? (
+            <View style={styles.riepilogoBollettinoBox}>
+              <Text style={styles.testoEvidenza}>Ripartizione per unità immobiliare</Text>
+              {dettaglioRipartiLoading ? (
+                <Text style={styles.testoSecondario}>Caricamento quote di riparto...</Text>
+              ) : dettaglioRiparti.length === 0 ? (
+                <Text style={styles.testoSecondario}>
+                  Nessun riparto per unità registrato per questo movimento.
+                </Text>
+              ) : (
+                <View style={styles.listaRigheBollettino}>
+                  {dettaglioRiparti.map((r) => (
+                    <View key={r.id} style={styles.rigaVoceBollettino}>
+                      <Text style={styles.nomeVoceBollettino}>
+                        {mappaUnitaLabel.get(r.unita_id) ?? `Unità ${r.unita_id.slice(0, 8)}`}
+                      </Text>
+                      <Text style={[styles.prezzoVoceBollettino, tabularNumbers]}>
+                        {formattaCentsItaliano(r.importo_quota_centesimi, true)}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
             </View>
-          ))}
+          ) : null}
         </View>
       </Modal>
+
+      <ConfirmDialog
+        visible={confermaEmettiTuttiAperto && modaleAttiva === null}
+        title="Emetti tutti i bollettini in bozza"
+        description={`Verranno verificati ed emessi ${bollettiniInBozzaOVerificati.length} bollettini attualmente in bozza o verificati. Gli avvisi diventeranno immediatamente visibili ai condòmini.`}
+        confirmLabel={`Emetti ${bollettiniInBozzaOVerificati.length} bollettini`}
+        destructive={false}
+        onCancel={() => setConfermaEmettiTuttiAperto(false)}
+        onConfirm={handleConfermaEmettiTuttiInBozza}
+      />
     </View>
   );
 }
@@ -3268,7 +4837,7 @@ const COLONNE_REGISTRO: readonly ColonnaReg[] = [
     valore: (r) => (r.movimento.storno_di_id ? 'Storno' : r.movimento.tag_spesa === 'STRAORDINARIA' ? 'Straordinaria' : 'Ordinaria'),
   },
   { key: 'fatt', titolo: 'Fattura', larghezza: 120, valore: (r) => r.movimento.numero_fattura ?? '' },
-  { key: 'giust', titolo: 'Giustificativo', larghezza: 120, valore: (r) => (r.giustificativo.spesaCompleta ? 'Completo' : 'Incompleto') },
+  { key: 'giust', titolo: 'Giustificativo', larghezza: 120, valore: (r) => (r.giustificativo.spesaCompleta ? 'Allegato OK' : 'Senza allegato') },
   {
     key: 'rit',
     titolo: 'Ritardo',
@@ -3282,76 +4851,12 @@ const COLONNE_REGISTRO: readonly ColonnaReg[] = [
     titolo: 'Importo',
     larghezza: 130,
     destra: true,
-    valore: (r) => `${r.movimento.segno === '+' ? '' : '- '}${formattaCentsItaliano(centDi(r), true)}`,
+    valore: (r) => `${r.movimento.segno === '+' ? '+ ' : '- '}${formattaCentsItaliano(centDi(r), true)}`,
     ordina: (r) => (r.movimento.segno === '+' ? 1 : -1) * centDi(r),
   },
 ];
-const LARGHEZZA_AZIONI = 48;
+const LARGHEZZA_AZIONI = 56;
 const PER_PAGINA_REGISTRO = 25;
-
-/** Menu a tendina delle azioni di una riga: un solo pulsante "Azioni ▾", voci in testo. */
-function MenuAzioniRiga({
-  etichetta,
-  aperto,
-  onToggle,
-  voci,
-}: {
-  etichetta: string;
-  aperto: boolean;
-  onToggle: (aperto: boolean) => void;
-  voci: ReadonlyArray<{ label: string; onPress: () => void; pericolosa?: boolean }>;
-}) {
-  const ancora = useRef<View>(null);
-  const [pos, setPos] = useState<{ x: number; y: number; h: number } | null>(null);
-  const apri = () => {
-    const nodo = ancora.current as unknown as { measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void } | null;
-    if (nodo?.measureInWindow) nodo.measureInWindow((x, y, _w, h) => { setPos({ x, y, h }); onToggle(true); });
-    else onToggle(true);
-  };
-  return (
-    <View ref={ancora} collapsable={false}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={etichetta}
-        aria-haspopup="menu"
-        aria-expanded={aperto}
-        onPress={() => (aperto ? onToggle(false) : apri())}
-        style={({ hovered }: { hovered?: boolean }) => [styles.menuPulsante, (hovered || aperto) && styles.menuPulsanteAttivo]}
-      >
-        {/* Tre puntini verticali */}
-        <View style={styles.menuPuntini} aria-hidden>
-          <View style={styles.menuPunto} />
-          <View style={styles.menuPunto} />
-          <View style={styles.menuPunto} />
-        </View>
-      </Pressable>
-      {aperto ? (
-        <RNModal transparent visible animationType="none" onRequestClose={() => onToggle(false)}>
-          <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={() => onToggle(false)} />
-          <View
-            role="menu"
-            style={[styles.menuLista, pos ? { position: 'absolute', left: pos.x, top: pos.y + pos.h + 2 } : styles.menuListaCentro]}
-          >
-            {voci.map((v) => (
-              <Pressable
-                key={v.label}
-                role="menuitem"
-                accessibilityRole="button"
-                onPress={() => {
-                  onToggle(false);
-                  v.onPress();
-                }}
-                style={({ hovered }: { hovered?: boolean }) => [styles.menuVoce, hovered && styles.menuVoceHover]}
-              >
-                <Text style={[styles.tabTesto, v.pericolosa && styles.tabTestoUscita]}>{v.label}</Text>
-              </Pressable>
-            ))}
-          </View>
-        </RNModal>
-      ) : null}
-    </View>
-  );
-}
 
 function RegistroEspanso({
   righe,
@@ -3374,7 +4879,6 @@ function RegistroEspanso({
   onModifica: (r: RigaRegistroContabileView) => void;
   onNuovaSpesa: () => void;
 }) {
-  const [menuAperto, setMenuAperto] = useState<string | null>(null);
   const [ordine, setOrdine] = useState<{ key: string; asc: boolean }>({ key: 'n', asc: false });
   const [pagina, setPagina] = useState(1);
   const [larghezzaDisponibile, setLarghezzaDisponibile] = useState(0);
@@ -3465,16 +4969,32 @@ function RegistroEspanso({
                   accessibilityRole={'row' as never}
                 >
                   <View style={[styles.tabCella, styles.tabCellaAzioni, { width: LARGHEZZA_AZIONI }]}>
-                    <MenuAzioniRiga
-                      etichetta={`Azioni sul movimento ${r.movimento.numero_progressivo ?? ''}`}
-                      aperto={menuAperto === r.movimento.id}
-                      onToggle={(v) => setMenuAperto(v ? r.movimento.id : null)}
-                      voci={[
-                        { label: 'Apri', onPress: () => onDettaglio(r) },
-                        ...(!r.movimento.storno_di_id
+                    <Dropdown
+                      iconOnly
+                      align="start"
+                      label={`Azioni movimento ${r.movimento.numero_progressivo ?? ''}`}
+                      items={[
+                        {
+                          key: 'apri',
+                          label: 'Apri dettaglio',
+                          icon: 'external-link',
+                          onPress: () => onDettaglio(r),
+                        },
+                        ...(!r.movimento.storno_di_id && r.movimento.stato_spesa !== 'STORNATA'
                           ? [
-                              { label: 'Modifica', onPress: () => onModifica(r) },
-                              { label: 'Storna', onPress: () => onStorna(r), pericolosa: true },
+                              {
+                                key: 'modifica',
+                                label: 'Modifica movimento',
+                                icon: 'pencil' as const,
+                                onPress: () => onModifica(r),
+                              },
+                              {
+                                key: 'storna',
+                                label: 'Storna movimento',
+                                icon: 'rotate-ccw' as const,
+                                destructive: true,
+                                onPress: () => onStorna(r),
+                              },
                             ]
                           : []),
                       ]}
@@ -3484,6 +5004,7 @@ function RegistroEspanso({
                     const v = c.valore(r);
                     const avviso = (c.key === 'giust' && !r.giustificativo.spesaCompleta) || (c.key === 'rit' && v !== '');
                     const uscita = c.key === 'imp' && r.movimento.segno !== '+';
+                    const entrata = c.key === 'imp' && r.movimento.segno === '+';
                     return (
                       <View key={c.key} style={[styles.tabCella, { width: larghezza(c) }, c.destra && styles.tabCellaDestra]}>
                         <Text
@@ -3492,6 +5013,7 @@ function RegistroEspanso({
                             c.key === 'imp' && styles.tabImporto,
                             avviso && styles.tabTestoAvviso,
                             uscita && styles.tabTestoUscita,
+                            entrata && styles.importoEntrata,
                           ]}
                           numberOfLines={1}
                         >
@@ -3518,74 +5040,227 @@ function RegistroEspanso({
 }
 
 const styles = StyleSheet.create({
-  menuPulsante: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: radii.full },
-  menuPulsanteAttivo: { backgroundColor: colors.border },
-  menuPuntini: { gap: 3, alignItems: 'center' },
-  menuPunto: { width: 4, height: 4, borderRadius: 2, backgroundColor: colors.text.secondary },
-  menuLista: { minWidth: 150, backgroundColor: colors.surface, borderWidth: borderWidths.thin, borderColor: colors.borderStrong, borderRadius: radii.control, paddingVertical: 4, ...({ boxShadow: '0 6px 16px rgba(15, 23, 42, 0.14)' } as object) },
-  menuListaCentro: { alignSelf: 'center', marginTop: '40%' },
-  menuVoce: { paddingVertical: space[2], paddingHorizontal: space[3] },
-  menuVoceHover: { backgroundColor: colors.background },
   tabBarra: { flexDirection: 'row', justifyContent: 'flex-end' },
   tabRicerca: { width: '100%', maxWidth: 420 },
-  tabContenitore: { width: '100%', borderWidth: borderWidths.thin, borderColor: colors.border, borderRadius: radii.control, backgroundColor: colors.surface, overflow: 'hidden' },
-  tabRiga: { flexDirection: 'row', alignItems: 'center', minHeight: 40, borderBottomWidth: borderWidths.thin, borderBottomColor: colors.border },
+  tabContenitore: {
+    width: '100%',
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    borderRadius: radii.control,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  tabRiga: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: touchTarget.control,
+    borderBottomWidth: borderWidths.thin,
+    borderBottomColor: colors.border,
+  },
   tabRigaAlterna: { backgroundColor: colors.background },
-  tabIntestazione: { minHeight: 40, backgroundColor: colors.background, borderBottomColor: colors.borderStrong },
-  tabCella: { paddingHorizontal: space[3], paddingVertical: space[1], justifyContent: 'center', borderRightWidth: borderWidths.thin, borderRightColor: colors.border, alignSelf: 'stretch' },
-  tabCellaAzioni: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2, paddingHorizontal: space[1] },
+  tabIntestazione: {
+    minHeight: 40,
+    backgroundColor: colors.background,
+    borderBottomColor: colors.borderStrong,
+  },
+  tabCella: {
+    paddingHorizontal: space[3],
+    paddingVertical: space[1],
+    justifyContent: 'center',
+    borderRightWidth: borderWidths.thin,
+    borderRightColor: colors.border,
+    alignSelf: 'stretch',
+  },
+  tabCellaAzioni: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: space[1],
+  },
   tabCellaDestra: { alignItems: 'flex-end' },
   tabTitolo: { ...textStyle('support'), color: colors.text.secondary, fontWeight: '600' },
   tabTitoloAttivo: { color: colors.text.primary },
   tabTesto: { ...textStyle('support'), color: colors.text.primary },
-  tabImporto: { fontVariant: ['tabular-nums'], fontWeight: '600' },
+  tabImporto: { ...tabularNumbers, fontWeight: '600' },
   tabTestoAvviso: { color: colors.semantic.warning.foreground },
   tabTestoUscita: { color: colors.semantic.error.foreground },
   tabVuota: { padding: space[6], alignItems: 'center' },
-  tabPiede: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space[3], paddingVertical: space[2], paddingHorizontal: space[3] },
+  tabPiede: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space[3],
+    paddingVertical: space[2],
+    paddingHorizontal: space[3],
+  },
   pagina: {
-    gap: space[6],
+    gap: space[4],
     width: '100%',
   },
   cardSelettoreEsercizio: {
     padding: space[4],
+    gap: space[3],
   },
   rigaEsercizio: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: space[4],
+    gap: space[3],
   },
   badgeIconaTitolo: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: space[3],
     flex: 1,
-    minWidth: 240,
+    minWidth: 220,
   },
   testoEsercizioBox: {
     flex: 1,
     gap: space[1],
   },
-  selettoreEsercizioInput: {
-    minWidth: 280,
-    flex: 1,
+  rigaTitoloEsercizio: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: space[2],
   },
-  grigliaStat: {
+  selettoreEsercizioControlli: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: space[4],
-  },
-  statCol: {
+    alignItems: 'flex-end',
+    gap: space[2],
     flex: 1,
-    minWidth: 240,
+    minWidth: 260,
+    justifyContent: 'flex-end',
+  },
+  selettoreEsercizioInput: {
+    minWidth: 180,
+    flex: 1,
+  },
+  barraStepper: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space[2],
+    paddingTop: space[2],
+    borderTopWidth: borderWidths.thin,
+    borderTopColor: colors.border,
+  },
+  pillPasso: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[1],
+    paddingHorizontal: space[3],
+    paddingVertical: space[1],
+    minHeight: 34,
+    borderRadius: radii.full,
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+  },
+  pillPassoFatto: {
+    backgroundColor: colors.semantic.success.background,
+    borderColor: colors.border,
+  },
+  pillPassoPressed: {
+    opacity: 0.8,
+  },
+  pillPassoTesto: {
+    ...textStyle('support'),
+    color: colors.text.secondary,
+    fontWeight: '600',
+  },
+  pillPassoTestoFatto: {
+    color: colors.semantic.success.foreground,
+  },
+  grigliaStatDesktop: {
+    flexDirection: 'row',
+    gap: space[3],
+    width: '100%',
+  },
+  grigliaStatMobile: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space[3],
+    width: '100%',
+  },
+  kpiCardDesktop: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: colors.surface,
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    borderRadius: radii.card,
+    padding: space[4],
+    gap: space[1],
+  },
+  kpiCardMobile: {
+    width: '48%',
+    flexGrow: 1,
+    minWidth: 150,
+    backgroundColor: colors.surface,
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    borderRadius: radii.card,
+    padding: space[3],
+    gap: space[1],
+  },
+  kpiHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[2],
+  },
+  kpiIconBox: {
+    width: 28,
+    height: 28,
+    borderRadius: radii.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kpiIconNavy: {
+    backgroundColor: colors.brand.navy,
+  },
+  kpiIconTeal: {
+    backgroundColor: colors.brand.teal,
+  },
+  kpiIconViolet: {
+    backgroundColor: colors.brand.blue,
+  },
+  kpiIconError: {
+    backgroundColor: colors.semantic.error.foreground,
+  },
+  kpiTitolo: {
+    ...textStyle('support'),
+    color: colors.text.secondary,
+    fontWeight: '600',
+    flex: 1,
+  },
+  kpiValore: {
+    ...textStyle('h3'),
+    color: colors.text.primary,
+    fontWeight: '700',
+    marginTop: space[1],
+  },
+  kpiSub: {
+    ...textStyle('support'),
+    color: colors.text.secondary,
   },
   sezioneImpilata: {
     gap: space[5],
   },
   barraFiltri: {
     gap: space[3],
+  },
+  barraAzioniLista: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space[2],
+  },
+  campoRicercaFlessibile: {
+    flex: 1,
+    minWidth: 220,
   },
   rigaDateFiltro: {
     flexDirection: 'row',
@@ -3598,6 +5273,22 @@ const styles = StyleSheet.create({
   },
   cellaImpilata: {
     gap: space[1],
+  },
+  cellaImpilataDestra: {
+    gap: space[1],
+    alignItems: 'flex-end',
+  },
+  importoCella: {
+    ...textStyle('body'),
+    ...tabularNumbers,
+    fontWeight: '700',
+    color: colors.text.primary,
+  },
+  importoEntrata: {
+    color: colors.semantic.success.foreground,
+  },
+  importoUscita: {
+    color: colors.semantic.error.foreground,
   },
   testoEvidenza: {
     ...textStyle('body'),
@@ -3637,6 +5328,30 @@ const styles = StyleSheet.create({
   formModale: {
     gap: space[3],
     paddingBottom: space[2],
+  },
+  boxSubForm: {
+    padding: space[3],
+    backgroundColor: colors.background,
+    borderRadius: radii.card,
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    gap: space[2],
+  },
+  listaCheckUnita: {
+    gap: space[1],
+  },
+  rigaAzioniPreventivo: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space[3],
+  },
+  rigaAzioniRapideBollettino: {
+    paddingTop: space[2],
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space[2],
   },
   rigaDoppia: {
     flexDirection: 'row',

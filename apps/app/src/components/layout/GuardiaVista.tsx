@@ -35,13 +35,26 @@ export function GuardiaVista({ vista, ruoli }: Props) {
   const router = useRouter();
   const condominioSospeso =
     profilo.stato === 'pronto' && !profilo.profilo?.isSuperAdmin && profilo.condominio?.attivo === false;
-  const ruoloValido = !ruoli || ruoli.length === 0 || ruoli.some((r) => profilo.ruoli.has(r));
+  const isSuperAdminValido = vista !== 'SUPER_ADMIN' || Boolean(profilo.profilo?.isSuperAdmin);
+  const ruoloValido =
+    isSuperAdminValido && (!ruoli || ruoli.length === 0 || ruoli.some((r) => profilo.ruoli.has(r)));
+  const deveReindirizzareFuoriSuperAdmin =
+    profilo.stato === 'pronto' &&
+    vista === 'SUPER_ADMIN' &&
+    !profilo.profilo?.isSuperAdmin &&
+    Boolean(profilo.vista);
   const puoPassareAllaVista =
     profilo.stato === 'pronto' &&
     !condominioSospeso &&
     profilo.vista !== vista &&
     profilo.viste.includes(vista) &&
     ruoloValido;
+
+  useEffect(() => {
+    if (deveReindirizzareFuoriSuperAdmin && profilo.vista) {
+      router.replace(homeDi(profilo.vista) as Href);
+    }
+  }, [deveReindirizzareFuoriSuperAdmin, profilo.vista, router]);
 
   useEffect(() => {
     if (puoPassareAllaVista) {
@@ -58,7 +71,7 @@ export function GuardiaVista({ vista, ruoli }: Props) {
 
   return (
     <AccessoContext.Provider value={consentito}>
-      {puoPassareAllaVista ? (
+      {puoPassareAllaVista || deveReindirizzareFuoriSuperAdmin ? (
         <SessionLoading />
       ) : consentito || profilo.stato !== 'pronto' ? null : (
         <NonAutorizzato

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import {
@@ -23,6 +23,7 @@ import {
   Checkbox,
   EmptyState,
   ErrorState,
+  FileUpload,
   Input,
   LoadingState,
   NonAutorizzato,
@@ -40,6 +41,8 @@ import {
   useBreakpoint,
   useToast,
   type BreadcrumbItem,
+  type FileUploadItem,
+  type PickedFile,
   type SelectOption,
 } from '@iocondo/ui';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
@@ -131,9 +134,9 @@ function AdminEditorTabellaMillesimaleContenuto({ tabellaId }: { tabellaId?: str
   const [salvataggioInCorso, setSalvataggioInCorso] = useState(false);
 
   // Stato pannello inline Import CSV
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [pannelloCSVAperto, setPannelloCSVAperto] = useState(false);
   const [testoCSV, setTestoCSV] = useState('');
+  const [csvFiles, setCsvFiles] = useState<FileUploadItem[]>([]);
 
   const caricaDati = useCallback(async () => {
     if (!condominio?.id) return;
@@ -361,17 +364,48 @@ function AdminEditorTabellaMillesimaleContenuto({ tabellaId }: { tabellaId?: str
     });
   };
 
-  const caricaFileCSVWeb = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result;
-      if (typeof content === 'string') {
-        setTestoCSV(content);
+  const handleCsvFilesSelected = async (files: PickedFile[]) => {
+    const picked = files[0];
+    if (!picked) return;
+    setCsvFiles([
+      {
+        id: picked.id,
+        name: picked.name,
+        size: picked.size,
+        type: picked.type,
+        status: 'in-caricamento',
+      },
+    ]);
+    try {
+      let content = '';
+      if (picked.file && typeof (picked.file as File).text === 'function') {
+        content = await (picked.file as File).text();
+      } else if (picked.uri) {
+        const res = await fetch(picked.uri);
+        content = await res.text();
       }
-    };
-    reader.readAsText(file);
+      setTestoCSV(content);
+      setCsvFiles([
+        {
+          id: picked.id,
+          name: picked.name,
+          size: picked.size,
+          type: picked.type,
+          status: 'completato',
+        },
+      ]);
+    } catch {
+      setCsvFiles([
+        {
+          id: picked.id,
+          name: picked.name,
+          size: picked.size,
+          type: picked.type,
+          status: 'errore',
+          error: 'Impossibile leggere il contenuto del file CSV.',
+        },
+      ]);
+    }
   };
 
   const applicaQuoteDaCSV = () => {
@@ -759,25 +793,22 @@ function AdminEditorTabellaMillesimaleContenuto({ tabellaId }: { tabellaId?: str
                 onPress={scaricaTemplateCSV}
                 disabled={salvataggioInCorso}
               />
-              {Platform.OS === 'web' ? (
-                <View>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".csv,text/csv,text/plain"
-                    style={{ display: 'none' }}
-                    onChange={caricaFileCSVWeb}
-                  />
-                  <Button
-                    variant="secondary"
-                    icon="upload"
-                    label="Sfoglia file CSV"
-                    onPress={() => fileInputRef.current?.click()}
-                    disabled={salvataggioInCorso}
-                  />
-                </View>
-              ) : null}
             </View>
+
+            <FileUpload
+              label="Carica file CSV"
+              helperText="Seleziona o trascina un file CSV con le quote millesimali."
+              accept={['.csv', 'text/csv', 'text/plain']}
+              multiple={false}
+              files={csvFiles}
+              onFilesSelected={(files) => {
+                void handleCsvFilesSelected(files);
+              }}
+              onRemove={() => {
+                setCsvFiles([]);
+              }}
+              disabled={salvataggioInCorso}
+            />
 
             <Textarea
               label="Contenuto CSV (Scala;Interno;Millesimi)"

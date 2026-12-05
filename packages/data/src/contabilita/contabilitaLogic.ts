@@ -1080,3 +1080,169 @@ export function calcolaConguaglio(input: CalcolaConguaglioInput): RisultatoCongu
     versioneMotore: VERSIONE_MOTORE_CALCOLO,
   };
 }
+
+// ============================================================================
+// 7. KPI CONTABILI ESERCIZIO (SALDO CASSA, SPESE, INCASSATO, DA INCASSARE)
+// ============================================================================
+
+export interface MovimentoKpiInput {
+  segno: string | null | undefined;
+  importo_centesimi?: number | null;
+  importo?: number | null;
+  stato_spesa?: string | null;
+  storno_di_id?: string | null;
+}
+
+export interface RataDettaglioKpiInput {
+  importo_dovuto_centesimi?: number | null;
+  importo_dovuto?: number | null;
+  importo_pagato_centesimi?: number | null;
+  importo_pagato?: number | null;
+}
+
+export interface BollettinoKpiInput {
+  stato: string | null | undefined;
+  totale_centesimi?: number | null;
+  importo_pagato_centesimi?: number | null;
+  data_scadenza: string;
+}
+
+export interface FondoKpiInput {
+  fondo: {
+    stato?: string | null;
+    saldo_attuale_centesimi?: number | null;
+  };
+}
+
+export interface CalcolaKpiContabiliEsercizioInput {
+  saldoInizialeContoCent?: number | null;
+  saldoInizialeCassaCent?: number | null;
+  movimenti: readonly MovimentoKpiInput[];
+  rateDettagli: readonly RataDettaglioKpiInput[];
+  bollettini: readonly BollettinoKpiInput[];
+  morositaScadutaCent?: number | null;
+  numeroMorosi?: number;
+  alertCritici180gg?: number;
+  fondi?: readonly FondoKpiInput[];
+  oggiIso: string;
+}
+
+export interface KpiContabiliEsercizioOutput {
+  saldoInizialeCent: Centesimi;
+  saldoCassaCent: Centesimi;
+  totaleEntrateMovimentiCent: Centesimi;
+  totaleEntrateCent: Centesimi;
+  totaleUsciteCent: Centesimi;
+  percRiscossione: number;
+  totaleDovutoRateCent: Centesimi;
+  totaleIncassatoRateCent: Centesimi;
+  totaleDaIncassareCent: Centesimi;
+  morositaScadutaCent: Centesimi;
+  numeroMorosi: number;
+  alertCritici180gg: number;
+  totaleFondiCent: Centesimi;
+  numeroFondiAttivi: number;
+  bollettiniBozzaCount: number;
+  bollettiniApertiCount: number;
+  bollettiniScadutiCount: number;
+}
+
+/**
+ * Calcola i KPI contabili di esercizio escludendo bozze e storni da Entrate/Uscite
+ * e includendo gli incassi delle rate nelle Entrate e nel Saldo di Cassa.
+ */
+export function calcolaKpiContabiliEsercizio(
+  input: CalcolaKpiContabiliEsercizioInput,
+): KpiContabiliEsercizioOutput {
+  const saldoInizialeCent = normalizzaCentesimi(
+    (input.saldoInizialeContoCent ?? 0) + (input.saldoInizialeCassaCent ?? 0),
+  );
+
+  let totaleEntrateMovimentiCent = 0;
+  let totaleUsciteCent = 0;
+
+  for (const m of input.movimenti) {
+    const stato = (m.stato_spesa ?? 'REGISTRATA').trim().toUpperCase();
+    // Esclude bozze, movimenti stornati e scritture di storno
+    if (stato === 'BOZZA' || stato === 'STORNATA' || Boolean(m.storno_di_id)) {
+      continue;
+    }
+    const cent = normalizzaCentesimi(
+      m.importo_centesimi ?? Math.round(Number(m.importo ?? 0) * 100),
+    );
+    if (m.segno === '+') {
+      totaleEntrateMovimentiCent = normalizzaCentesimi(totaleEntrateMovimentiCent + cent);
+    } else {
+      totaleUsciteCent = normalizzaCentesimi(totaleUsciteCent + cent);
+    }
+  }
+
+  let totaleDovutoRateCent = 0;
+  let totaleIncassatoRateCent = 0;
+  for (const d of input.rateDettagli) {
+    const dovuto = normalizzaCentesimi(
+      d.importo_dovuto_centesimi ?? Math.round(Number(d.importo_dovuto ?? 0) * 100),
+    );
+    const pagato = normalizzaCentesimi(
+      d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100),
+    );
+    totaleDovutoRateCent = normalizzaCentesimi(totaleDovutoRateCent + dovuto);
+    totaleIncassatoRateCent = normalizzaCentesimi(totaleIncassatoRateCent + pagato);
+  }
+
+  const totaleEntrateCent = normalizzaCentesimi(
+    totaleEntrateMovimentiCent + totaleIncassatoRateCent,
+  );
+  const saldoCassaCent = normalizzaCentesimi(
+    saldoInizialeCent + totaleEntrateCent - totaleUsciteCent,
+  );
+  const totaleDaIncassareCent = Math.max(
+    0,
+    normalizzaCentesimi(totaleDovutoRateCent - totaleIncassatoRateCent),
+  );
+  const percRiscossione =
+    totaleDovutoRateCent > 0
+      ? Math.min(100, Math.round((totaleIncassatoRateCent / totaleDovutoRateCent) * 100))
+      : 0;
+
+  let bollettiniBozzaCount = 0;
+  let bollettiniApertiCount = 0;
+  let bollettiniScadutiCount = 0;
+  for (const b of input.bollettini) {
+    const stato = (b.stato ?? '').trim().toUpperCase();
+    if (stato === 'BOZZA' || stato === 'VERIFICATO') {
+      bollettiniBozzaCount += 1;
+    } else if (stato === 'EMESSO' || stato === 'PARZIALMENTE_PAGATO') {
+      bollettiniApertiCount += 1;
+      if (b.data_scadenza && b.data_scadenza.slice(0, 10) < input.oggiIso.slice(0, 10)) {
+        bollettiniScadutiCount += 1;
+      }
+    }
+  }
+
+  const fondiAttivi = (input.fondi ?? []).filter((f) => f.fondo.stato !== 'CHIUSO');
+  const totaleFondiCent = fondiAttivi.reduce(
+    (acc, f) => normalizzaCentesimi(acc + (f.fondo.saldo_attuale_centesimi ?? 0)),
+    0,
+  );
+
+  return {
+    saldoInizialeCent,
+    saldoCassaCent,
+    totaleEntrateMovimentiCent,
+    totaleEntrateCent,
+    totaleUsciteCent,
+    percRiscossione,
+    totaleDovutoRateCent,
+    totaleIncassatoRateCent,
+    totaleDaIncassareCent,
+    morositaScadutaCent: normalizzaCentesimi(input.morositaScadutaCent ?? 0),
+    numeroMorosi: input.numeroMorosi ?? 0,
+    alertCritici180gg: input.alertCritici180gg ?? 0,
+    totaleFondiCent,
+    numeroFondiAttivi: fondiAttivi.length,
+    bollettiniBozzaCount,
+    bollettiniApertiCount,
+    bollettiniScadutiCount,
+  };
+}

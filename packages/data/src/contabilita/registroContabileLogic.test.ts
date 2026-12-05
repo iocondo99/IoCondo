@@ -24,6 +24,7 @@ import {
   risolviTagSpesaConTraccia,
   calcolaMenuChiPaga,
 } from './registroContabileLogic.ts';
+import { calcolaKpiContabiliEsercizio } from './contabilitaLogic.ts';
 
 import { createContabilitaService } from './contabilitaService.ts';
 import type { TypedSupabaseClient } from '@iocondo/supabase-client';
@@ -806,6 +807,77 @@ describe('registroContabileLogic — Sezioni 4 e 5 Requisiti Contabili', () => {
       assert.equal(esitoStorno.movimentoOriginaleAggiornato.stato_spesa, 'STORNATA');
       assert.equal(esitoStorno.scritturaStorno.segno, '+');
       assert.equal(esitoStorno.scritturaStorno.storno_di_id, 'mov-1');
+
+      // 4. B-04: spesa registrata senza allegato resta REGISTRATA (non BOZZA) se salvaComeBozza != true
+      const spesaSenzaAllegato = await service.registraSpesaConRiparto({
+        condominioId: 'cond-1',
+        esercizioId: 'es-2026',
+        sottocontoId: 'sc-1',
+        tagSpesa: 'ORDINARIA',
+        importoCent: 10_000,
+        dataMovimento: '2026-04-02',
+        dataRegistrazione: '2026-04-05',
+        competenzaDa: '2026-04-01',
+        competenzaA: '2026-04-30',
+        descrizione: 'Lampadine atrio senza ricevuta',
+        chiPaga: 'TUTTI',
+        unitaCondominio: [
+          { id: 'u1', palazzoId: 'pal-1', utenteId: 'ut-1' },
+          { id: 'u2', palazzoId: 'pal-1', utenteId: 'ut-2' },
+        ],
+        tabellaMillesimale: {
+          id: 'tab-a-v2',
+          nome: 'Tabella A Generale',
+          versione: 2,
+          statoApprovazione: 'APPROVATA',
+          totale: 1000,
+          quote: [
+            { unitaId: 'u1', millesimi: 600 },
+            { unitaId: 'u2', millesimi: 400 },
+          ],
+        },
+      });
+      assert.equal(spesaSenzaAllegato.movimento.stato_spesa, 'REGISTRATA');
+      assert.equal(spesaSenzaAllegato.giustificativo.spesaCompleta, false);
+    });
+
+    it('calcolaKpiContabiliEsercizio esclude bozze/storni e include gli incassi rate (B-03, B-04)', () => {
+      const kpi = calcolaKpiContabiliEsercizio({
+        saldoInizialeContoCent: 100_000,
+        saldoInizialeCassaCent: 0,
+        movimenti: [
+          { segno: '-', importo_centesimi: 30_000, stato_spesa: 'REGISTRATA', storno_di_id: null },
+          { segno: '-', importo_centesimi: 50_000, stato_spesa: 'BOZZA', storno_di_id: null },
+          { segno: '-', importo_centesimi: 20_000, stato_spesa: 'STORNATA', storno_di_id: null },
+          { segno: '+', importo_centesimi: 20_000, stato_spesa: 'REGISTRATA', storno_di_id: 'mov-x' },
+          { segno: '+', importo_centesimi: 5_000, stato_spesa: 'REGISTRATA', storno_di_id: null },
+        ],
+        rateDettagli: [
+          { importo_dovuto_centesimi: 40_000, importo_pagato_centesimi: 25_000 },
+          { importo_dovuto_centesimi: 40_000, importo_pagato_centesimi: 0 },
+        ],
+        bollettini: [
+          { stato: 'BOZZA', data_scadenza: '2026-05-01', totale_centesimi: 40_000, importo_pagato_centesimi: 0 },
+          { stato: 'EMESSO', data_scadenza: '2026-04-01', totale_centesimi: 40_000, importo_pagato_centesimi: 15_000 },
+        ],
+        morositaScadutaCent: 25_000,
+        numeroMorosi: 1,
+        alertCritici180gg: 0,
+        fondi: [{ fondo: { saldo_attuale_centesimi: 15_000, stato: 'ATTIVO' } }],
+        oggiIso: '2026-04-10',
+      });
+
+      // Entrate = movimenti validi (+) 5.000 + incassi rate 25.000 = 30.000; Uscite = 30.000; Saldo = 100.000 + 30.000 - 30.000 = 100.000
+      assert.equal(kpi.totaleEntrateMovimentiCent, 5_000);
+      assert.equal(kpi.totaleIncassatoRateCent, 25_000);
+      assert.equal(kpi.totaleEntrateCent, 30_000);
+      assert.equal(kpi.totaleUsciteCent, 30_000);
+      assert.equal(kpi.saldoCassaCent, 100_000);
+      assert.equal(kpi.totaleDaIncassareCent, 55_000);
+      assert.equal(kpi.percRiscossione, 31);
+      assert.equal(kpi.bollettiniBozzaCount, 1);
+      assert.equal(kpi.bollettiniApertiCount, 1);
+      assert.equal(kpi.bollettiniScadutiCount, 1);
     });
   });
 });

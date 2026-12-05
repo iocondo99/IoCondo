@@ -468,6 +468,56 @@ export function createStrutturaService(db: TypedSupabaseClient) {
 
     async associaResidente(input: AssociaResidenteInput): Promise<IAnagraficaUnita> {
       const data = input.dataInizio ?? oggi();
+      let condominioIdEffettivo = input.condominioId ?? null;
+      if (!condominioIdEffettivo) {
+        try {
+          const { data: unitaRow } = await db
+            .from('unita_immobiliari')
+            .select('palazzi(condominio_id)')
+            .eq('id', input.unitaId)
+            .maybeSingle();
+          const palazzoRel = (unitaRow as { palazzi?: { condominio_id?: string } | null } | null)?.palazzi;
+          condominioIdEffettivo = palazzoRel?.condominio_id ?? null;
+        } catch {
+          // Best-effort lookup
+        }
+      }
+
+      const ruoloTitolarita: IAnagraficaUnita['ruolo_titolarita'] =
+        input.tipoPossesso === 'INQUILINO' ? 'CONDUTTORE' : 'PROPRIETARIO';
+
+      const sincronizzaRuoloCondomino = async () => {
+        if (!condominioIdEffettivo) return;
+        try {
+          const { data: ruoloCondomino } = await db
+            .from('ruoli_piattaforma')
+            .select('id')
+            .eq('codice', 'CONDOMINO')
+            .maybeSingle();
+          if (!ruoloCondomino) return;
+
+          const { data: esistenti } = await db
+            .from('utente_entita_ruolo')
+            .select('id')
+            .eq('utente_id', input.utenteId)
+            .eq('ruolo_id', ruoloCondomino.id)
+            .eq('condominio_id', condominioIdEffettivo)
+            .eq('unita_id', input.unitaId)
+            .limit(1);
+
+          if (!esistenti || esistenti.length === 0) {
+            await db.from('utente_entita_ruolo').insert({
+              utente_id: input.utenteId,
+              ruolo_id: ruoloCondomino.id,
+              condominio_id: condominioIdEffettivo,
+              unita_id: input.unitaId,
+            });
+          }
+        } catch {
+          // Ignora errori di sincronizzazione ruolo se permessi RLS sono ristretti
+        }
+      };
+
       const attive = (unwrap(
         await db
           .from('anagrafiche_unita')
@@ -483,14 +533,22 @@ export function createStrutturaService(db: TypedSupabaseClient) {
         for (const a of attive) {
           if (a.id !== stessa.id) await chiudiAssegnazione(db, a, data);
         }
-        return unwrap(
+        const aggiornata = unwrap(
           await db
             .from('anagrafiche_unita')
-            .update({ tipo_possesso: input.tipoPossesso, quota_possesso: input.quotaPossesso ?? 100, data_fine: null })
+            .update({
+              tipo_possesso: input.tipoPossesso,
+              ruolo_titolarita: ruoloTitolarita,
+              quota_possesso: input.quotaPossesso ?? 100,
+              data_fine: null,
+              ...(condominioIdEffettivo ? { condominio_id: condominioIdEffettivo } : {}),
+            })
             .eq('id', stessa.id)
             .select('*')
             .single(),
         );
+        await sincronizzaRuoloCondomino();
+        return aggiornata;
       }
 
       // Subentro: le assegnazioni ancora valide finiscono il giorno prima della nuova.
@@ -503,7 +561,9 @@ export function createStrutturaService(db: TypedSupabaseClient) {
           .insert({
             unita_id: input.unitaId,
             utente_id: input.utenteId,
+            condominio_id: condominioIdEffettivo,
             tipo_possesso: input.tipoPossesso,
+            ruolo_titolarita: ruoloTitolarita,
             quota_possesso: input.quotaPossesso ?? 100,
             data_inizio: data,
           })
@@ -511,35 +571,7 @@ export function createStrutturaService(db: TypedSupabaseClient) {
           .single()
       );
 
-      // Se fornito condominioId, sincronizza il ruolo CONDOMINO in utente_entita_ruolo se non esiste
-      if (input.condominioId) {
-        try {
-          const ruoloCondomino = unwrap(
-            await db.from('ruoli_piattaforma').select('id').eq('codice', 'CONDOMINO').single()
-          );
-          if (ruoloCondomino) {
-            const esisteRuolo = unwrap(
-              await db
-                .from('utente_entita_ruolo')
-                .select('id')
-                .eq('utente_id', input.utenteId)
-                .eq('ruolo_id', ruoloCondomino.id)
-                .eq('condominio_id', input.condominioId)
-                .maybeSingle()
-            );
-            if (!esisteRuolo) {
-              await db.from('utente_entita_ruolo').insert({
-                utente_id: input.utenteId,
-                ruolo_id: ruoloCondomino.id,
-                condominio_id: input.condominioId,
-                unita_id: input.unitaId,
-              });
-            }
-          }
-        } catch {
-          // Ignora errori di sincronizzazione ruolo se permessi RLS sono ristretti
-        }
-      }
+      await sincronizzaRuoloCondomino();
 
       return nuova;
     },

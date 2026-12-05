@@ -3044,3 +3044,221 @@ export function preparaNotificheBollettinoEmesso(
     letta: false,
   }));
 }
+
+// ============================================================================
+// 10. HELPERS SCADENZE RATE, RETTIFICA RIGHE, STATO SCADUTO E CSV
+// ============================================================================
+
+export type CadenzaScadenzeInput = number | 'AUTO';
+
+export interface CalcolaScadenzePianoRateInput {
+  primaScadenzaIso: string;
+  numeroRate: number;
+  cadenzaMesi?: CadenzaScadenzeInput;
+  annoEsercizio?: number;
+}
+
+export interface ScadenzaPianoRateCalcolata {
+  numeroRata: number;
+  descrizione: string;
+  dataScadenza: string;
+}
+
+export interface CalcolaScadenzePianoRateOutput {
+  scadenze: ScadenzaPianoRateCalcolata[];
+  cadenzaEffettivaDescrizione: string;
+  avviso: string | null;
+}
+
+function aggiungiMesiPreservandoFineMese(dataIso: string, mesi: number): string {
+  const pulita = validaDataIso(dataIso, 'primaScadenzaIso');
+  const anno = Number(pulita.slice(0, 4));
+  const mese = Number(pulita.slice(5, 7));
+  const giorno = Number(pulita.slice(8, 10));
+
+  const giorniMese = (a: number, m: number) => new Date(Date.UTC(a, m, 0)).getUTCDate();
+  const eraFineMese = giorno === giorniMese(anno, mese);
+
+  const totaleMesi = anno * 12 + (mese - 1) + Math.trunc(mesi);
+  const annoArrivo = Math.floor(totaleMesi / 12);
+  const meseArrivo = (totaleMesi % 12) + 1;
+  const maxGiorno = giorniMese(annoArrivo, meseArrivo);
+  const giornoArrivo = eraFineMese ? maxGiorno : Math.min(giorno, maxGiorno);
+
+  return `${String(annoArrivo).padStart(4, '0')}-${String(meseArrivo).padStart(2, '0')}-${String(giornoArrivo).padStart(2, '0')}`;
+}
+
+/**
+ * Calcola le scadenze del piano rate gestendo correttamente sia le cadenze esplicite (mensile,
+ * bimestrale, trimestrale, quadrimestrale, semestrale) sia la distribuzione automatica nell'anno
+ * per numeri di rate che non dividono esattamente 12 (es. 5, 7, 8, 9, 10, 11).
+ */
+export function calcolaScadenzePianoRate(
+  input: CalcolaScadenzePianoRateInput,
+): CalcolaScadenzePianoRateOutput {
+  const primaScadenza = validaDataIso(input.primaScadenzaIso, 'primaScadenzaIso');
+  const numRate = Math.max(1, Math.min(12, Math.trunc(input.numeroRate)));
+  const cadenza = input.cadenzaMesi ?? 'AUTO';
+  const annoSuffisso = input.annoEsercizio ? ` Esercizio ${input.annoEsercizio}` : '';
+
+  const offsetMesi: number[] = [];
+  let avviso: string | null = null;
+  let cadenzaEffettivaDescrizione = 'Rata unica';
+
+  if (typeof cadenza === 'number' && Number.isFinite(cadenza) && cadenza > 0) {
+    const passo = Math.max(1, Math.trunc(cadenza));
+    for (let idx = 0; idx < numRate; idx++) {
+      offsetMesi.push(idx * passo);
+    }
+    const nomiPasso: Record<number, string> = {
+      1: 'Mensile (ogni mese)',
+      2: 'Bimestrale (ogni 2 mesi)',
+      3: 'Trimestrale (ogni 3 mesi)',
+      4: 'Quadrimestrale (ogni 4 mesi)',
+      6: 'Semestrale (ogni 6 mesi)',
+    };
+    cadenzaEffettivaDescrizione =
+      numRate === 1 ? 'Rata unica' : (nomiPasso[passo] ?? `Ogni ${passo} mesi`);
+  } else {
+    for (let idx = 0; idx < numRate; idx++) {
+      if (idx === 0) {
+        offsetMesi.push(0);
+      } else {
+        const calcolato = Math.round((idx * 12) / numRate);
+        const minimo = offsetMesi[idx - 1]! + 1;
+        offsetMesi.push(Math.max(calcolato, minimo));
+      }
+    }
+    if (numRate === 1) {
+      cadenzaEffettivaDescrizione = 'Rata unica';
+    } else if (12 % numRate === 0) {
+      const passo = 12 / numRate;
+      const nomi: Record<number, string> = {
+        1: 'Mensile (ogni mese)',
+        2: 'Bimestrale (ogni 2 mesi)',
+        3: 'Trimestrale (ogni 3 mesi)',
+        4: 'Quadrimestrale (ogni 4 mesi)',
+        6: 'Semestrale (ogni 6 mesi)',
+      };
+      cadenzaEffettivaDescrizione = nomi[passo] ?? `Ogni ${passo} mesi`;
+    } else {
+      cadenzaEffettivaDescrizione = `Distribuite su 12 mesi (${numRate} scadenze)`;
+      avviso = `${numRate} rate non dividono esattamente 12 mesi: le scadenze sono state distribuite uniformemente nell'arco dell'anno (verifica le date prima di confermare).`;
+    }
+  }
+
+  const scadenze: ScadenzaPianoRateCalcolata[] = offsetMesi.map((mesi, idx) => ({
+    numeroRata: idx + 1,
+    descrizione: `Rata ${idx + 1}/${numRate}${annoSuffisso}`,
+    dataScadenza: aggiungiMesiPreservandoFineMese(primaScadenza, mesi),
+  }));
+
+  return {
+    scadenze,
+    cadenzaEffettivaDescrizione,
+    avviso,
+  };
+}
+
+/**
+ * Ricalcola proporzionalmente in centesimi interi gli importi delle righe di un bollettino
+ * rettificato garantendo la quadratura esatta al centesimo (`Σ quote === nuovoTotaleCent`).
+ */
+export function ripartisciTotaleSuRigheBollettino<
+  T extends { importoCent: CentesimiInput },
+>(
+  righe: readonly T[],
+  nuovoTotaleCentInput: CentesimiInput,
+): Array<T & { importoCent: Centesimi }> {
+  const nuovoTotaleCent = normalizzaCentesimi(nuovoTotaleCentInput);
+  if (nuovoTotaleCent < 0) {
+    throw new RangeError(`Il nuovo totale del bollettino non può essere negativo: ${nuovoTotaleCent}`);
+  }
+  if (righe.length === 0) return [];
+  if (righe.length === 1) {
+    return [{ ...righe[0]!, importoCent: nuovoTotaleCent }];
+  }
+
+  const pesi = righe.map((r) => Math.max(0, normalizzaCentesimi(r.importoCent)));
+  const sommaPesi = pesi.reduce((acc, p) => acc + p, 0);
+
+  if (sommaPesi <= 0) {
+    const base = dividiEArrotondaHalfUp(BigInt(nuovoTotaleCent), BigInt(righe.length));
+    let assegnato = 0;
+    return righe.map((r, idx) => {
+      const imp = idx === righe.length - 1 ? normalizzaCentesimi(nuovoTotaleCent - assegnato) : base;
+      assegnato = normalizzaCentesimi(assegnato + imp);
+      return { ...r, importoCent: imp };
+    });
+  }
+
+  const denom = BigInt(sommaPesi);
+  let assegnato = 0;
+  let indiceMax = 0;
+  let pesoMax = pesi[0]!;
+  for (let i = 1; i < pesi.length; i++) {
+    if (pesi[i]! > pesoMax) {
+      pesoMax = pesi[i]!;
+      indiceMax = i;
+    }
+  }
+
+  const quote = pesi.map((p) => {
+    const q = dividiEArrotondaHalfUp(BigInt(nuovoTotaleCent) * BigInt(p), denom);
+    assegnato = normalizzaCentesimi(assegnato + q);
+    return q;
+  });
+
+  const delta = normalizzaCentesimi(nuovoTotaleCent - assegnato);
+  if (delta !== 0) {
+    quote[indiceMax] = Math.max(0, normalizzaCentesimi(quote[indiceMax]! + delta));
+  }
+
+  return righe.map((r, idx) => ({
+    ...r,
+    importoCent: quote[idx]!,
+  }));
+}
+
+/**
+ * Restituisce `true` se il bollettino è emesso o parzialmente pagato ed ha superato la data di scadenza.
+ */
+export function isBollettinoScaduto(
+  bollettino: { stato: string | null | undefined; data_scadenza: string | null | undefined },
+  oggiIso: string,
+): boolean {
+  const stato = (bollettino.stato ?? '').trim().toUpperCase();
+  if (stato !== 'EMESSO' && stato !== 'PARZIALMENTE_PAGATO') return false;
+  const scad = (bollettino.data_scadenza ?? '').trim().slice(0, 10);
+  const oggi = oggiIso.trim().slice(0, 10);
+  if (!scad || !oggi) return false;
+  return scad < oggi;
+}
+
+function escapeCellaCsv(valore: string | number | null | undefined): string {
+  if (valore === null || valore === undefined) return '';
+  if (typeof valore === 'number') {
+    return Number.isFinite(valore) ? String(valore).replace('.', ',') : '';
+  }
+  let testo = String(valore).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // Neutralizza formula injection solo su formule testuali (escludendo numeri negativi come "-12,50")
+  if (/^[=@]/.test(testo) || (/^[+-]/.test(testo) && !/^[+-]\s*\d/.test(testo))) {
+    testo = `'${testo}`;
+  }
+  if (/[;"\n]/.test(testo)) {
+    return `"${testo.replace(/"/g, '""')}"`;
+  }
+  return testo;
+}
+
+/**
+ * Genera una stringa CSV con separatore `;` (compatibile con Excel italiano) e BOM UTF-8.
+ */
+export function generaCsvTabella(
+  intestazioni: readonly string[],
+  righe: ReadonlyArray<readonly (string | number | null | undefined)[]>,
+): string {
+  const header = intestazioni.map((h) => escapeCellaCsv(h)).join(';');
+  const body = righe.map((riga) => riga.map((c) => escapeCellaCsv(c)).join(';'));
+  return `\uFEFF${[header, ...body].join('\n')}`;
+}

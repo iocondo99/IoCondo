@@ -47,7 +47,7 @@ export function createServices(db: TypedSupabaseClient) {
     manutenzione: createManutenzioneService(db),
     documentiAdmin: createDocumentiAdminService(db),
     assembleeAdmin: createAssembleeAdminService(db),
-    contabilita: createContabilitaService(db),
+    contabilita: createContabilitaService(db, { auditClientSide: false }),
     raccoltaDifferenziata: createRaccoltaDifferenziataService(db),
     prenotazioni: createPrenotazioniService(db),
     superadmin: createSuperAdminService(db),

@@ -17,7 +17,11 @@ export function createCondominiService(db: TypedSupabaseClient) {
     },
 
     async create(input: TablesInsert<'condomini'>): Promise<ICondominio> {
-      return unwrap(await db.from('condomini').insert(input).select('*').single());
+      // Genera UUID lato client ed evita INSERT ... RETURNING sulla prima query
+      // così la policy SELECT vede la riga già committata senza falsi 403 RLS.
+      const id = input.id ?? crypto.randomUUID();
+      assertOk(await db.from('condomini').insert({ ...input, id }));
+      return unwrap(await db.from('condomini').select('*').eq('id', id).single());
     },
 
     async update(id: string, patch: TablesUpdate<'condomini'>): Promise<ICondominio> {

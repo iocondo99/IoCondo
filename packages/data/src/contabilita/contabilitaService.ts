@@ -101,6 +101,7 @@ import {
   generaPianoRate,
   preparaNotificheBollettinoEmesso,
   rettificaBollettinoEmesso as rettificaBollettinoEmessoLogic,
+  ripartisciTotaleSuRigheBollettino,
   verificaBollettino as verificaBollettinoLogic,
   type ControlliPreEmissioneInput,
   type EventoAuditContabile,
@@ -250,7 +251,7 @@ export interface ApprovaRendicontoServiceOutput {
   esercizio: IEsercizioContabile;
   tardiva: boolean;
   giorniRitardo: number;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface RettificaRendicontoServiceInput {
@@ -283,7 +284,7 @@ export interface RegolaConguaglioServiceInput {
 export interface RegolaConguaglioServiceOutput {
   conguaglio: IConguaglioUnita;
   regolazione: RegolazioneConguaglioPianificata;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface PromemoriaApprovazioneEsercizioView {
@@ -333,6 +334,7 @@ export interface RegistraMovimentoInput {
   numeroProgressivo?: number | null;
   fondoId?: string | null;
   deliberaRiferimento?: string | null;
+  salvaComeBozza?: boolean;
   autoreId?: string | null;
 }
 
@@ -402,6 +404,7 @@ export interface RegistraFatturaFornitoreServiceInput {
   eccezioneContoCorrente?: boolean;
   motivoEccezioneCc?: string | null;
   numeroProgressivo?: number | null;
+  salvaComeBozza?: boolean;
   autoreId?: string | null;
 }
 
@@ -519,7 +522,7 @@ export interface ApprovaPreventivoServiceInput {
 export interface ApprovaPreventivoServiceOutput {
   preventivoApprovato: IPreventivo;
   preventivoSuperato: IPreventivo | null;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface CreaNuovaVersionePreventivoServiceInput {
@@ -538,7 +541,7 @@ export interface CreaNuovaVersionePreventivoServiceOutput {
   nuovoPreventivo: IPreventivo;
   voci: IPreventivoVoce[];
   preventivoPrecedente: IPreventivo;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface GeneraPianoRateServiceInput {
@@ -626,7 +629,7 @@ export interface EmettiBollettinoServiceInput {
 
 export interface EmettiBollettinoServiceOutput {
   bollettino: IBollettino;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface RettificaBollettinoEmessoServiceInput {
@@ -656,7 +659,7 @@ export interface RettificaBollettinoEmessoServiceOutput {
   nuovoBollettino: IBollettino;
   nuoveRighe: IBollettinoRiga[];
   esitoRettifica: RettificaBollettinoEmessoOutput;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 // ============================================================================
@@ -694,9 +697,10 @@ export interface RegistraEImputaIncassoServiceOutput {
   pagamentiRate: IPagamentoRata[];
   riconciliazioniLog: IRiconciliazioneLog[];
   rateAggiornate: IRataDettaglio[];
+  bollettiniAggiornati: IBollettino[];
   saldiPregressiAggiornati: ISaldoPregresso[];
   esitoImputazione: RisultatoImputazioneIncasso;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface StornaIncassoRespintoServiceInput {
@@ -715,9 +719,10 @@ export interface StornaIncassoRespintoServiceInput {
 export interface StornaIncassoRespintoServiceOutput {
   transazioneStorno: ITransazioneBancaria;
   rateRiaperte: IRataDettaglio[];
+  bollettiniAggiornati: IBollettino[];
   saldiPregressiRiaperti: ISaldoPregresso[];
   esitoStorno: RisultatoStornoIncassoRespinto;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface AnalizzaMorositaServiceInput {
@@ -772,7 +777,7 @@ export interface AggiornaStatoScadenziarioRecuperoServiceInput {
 export interface AggiornaStatoScadenziarioRecuperoServiceOutput {
   record: IScadenziarioRecuperoCredito;
   valutazione: VoceScadenziarioRecuperoValutata;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface GeneraElencoMorosiArt63ServiceInput {
@@ -795,7 +800,7 @@ export interface GeneraElencoMorosiArt63ServiceInput {
 
 export interface GeneraElencoMorosiArt63ServiceOutput {
   elenco: ElencoMorosiArt63Output;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface RegistraSubentroCompravenditaServiceInput
@@ -809,7 +814,7 @@ export interface RegistraSubentroCompravenditaServiceOutput {
   anagraficaAcquirenteAperta: IAnagraficaUnita;
   saldiPregressiAggiornati: ISaldoPregresso[];
   rateDettaglioAggiornate: IRataDettaglio[];
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 // ============================================================================
@@ -854,7 +859,7 @@ export interface FondoConSaldoEMovimentiView {
 
 export interface CreaFondoServiceOutput {
   fondo: IFondo;
-  auditLog: IAuditLog;
+  auditLog: IAuditLog | null;
 }
 
 export interface RegistraMovimentoFondoServiceInput {
@@ -883,18 +888,67 @@ export interface RegistraMovimentoFondoServiceOutput {
 
 const dataOggiIso = (): string => new Date().toISOString().slice(0, 10);
 
+export interface ContabilitaServiceOptions {
+  /** Se `false`, evita insert diretti su `audit_logs` dal client (delegati ai trigger DB `trg_audit`). */
+  auditClientSide?: boolean;
+}
+
+export interface CreaEsercizioContabileServiceInput {
+  condominioId: string;
+  anno: number;
+  dataInizio: string;
+  dataFine: string;
+  saldoInizialeContoCent?: CentesimiInput;
+  saldoInizialeCassaCent?: CentesimiInput;
+  autoreId?: string | null;
+}
+
+export interface EmettiBollettiniInBloccoServiceInput {
+  condominioId: string;
+  bollettinoIds: readonly string[];
+  confermatoDa: string;
+  dataEmissione?: string;
+}
+
+export interface EmettiBollettiniInBloccoServiceOutput {
+  emessi: IBollettino[];
+  falliti: Array<{ bollettinoId: string; errore: string }>;
+}
+
+export interface InviaSollecitoMorositaServiceInput {
+  condominioId: string;
+  unitaId: string;
+  utenteId?: string | null;
+  rataDettaglioId?: string | null;
+  livelloGravita?: 1 | 2 | 3;
+  importoScadutoCent: CentesimiInput;
+  nomeCondominio?: string;
+}
+
+export interface InviaSollecitoMorositaServiceOutput {
+  sollecitoId: string;
+  notificaInviata: boolean;
+}
+
 /**
  * Servizio per il Registro Cronologico di Contabilità, il Catalogo Voci, la Gestione Spese,
  * il Ciclo di Vita del Preventivo, il Piano Rate e i Bollettini
  * (Sezioni 4, 5 e 6 dei requisiti contabili: RC-A1..A5, RC-B1..B5, RC-C1..C8, RC-D1..D5, RC-E1..E6).
  * Riceve `TypedSupabaseClient` tramite dependency injection (nessuna istanza singleton).
  */
-export function createContabilitaService(db: TypedSupabaseClient) {
+export function createContabilitaService(
+  db: TypedSupabaseClient,
+  options: ContabilitaServiceOptions = {},
+) {
+  const auditClientSide = options.auditClientSide ?? true;
+
   /**
-   * Registra un evento di audit su `audit_logs` per le operazioni contabili critiche
-   * (approvazione preventivo, override emissione rate da bozza, emissione/rettifica bollettino, RC-M1).
+   * Registra un evento di audit su `audit_logs` per le operazioni contabili critiche.
+   * Quando `auditClientSide` è disabilitato (o la tabella è protetta da trigger DB),
+   * non lancia errori bloccanti così notifiche, email e chiusura modale non vengono mai interrotte.
    */
-  async function registraEventoAudit(evento: EventoAuditContabile): Promise<IAuditLog> {
+  async function registraEventoAudit(evento: EventoAuditContabile): Promise<IAuditLog | null> {
+    if (!auditClientSide) return null;
     const payload: TablesInsert<'audit_logs'> = {
       utente_id: evento.autoreId,
       condominio_id: evento.condominioId,
@@ -906,7 +960,23 @@ export function createContabilitaService(db: TypedSupabaseClient) {
       valore_dopo: (evento.valoreDopo ?? null) as Json | null,
       timestamp: evento.timestampIso,
     };
-    return unwrap(await db.from('audit_logs').insert(payload).select('*').single());
+    try {
+      const { data, error } = await db.from('audit_logs').insert(payload).select('*').single();
+      if (error) {
+        const msg = (error.message || '').toLowerCase();
+        if (error.code === '42501' || msg.includes('permission denied') || msg.includes('row-level security')) {
+          return null;
+        }
+        throw new Error(error.message || 'Errore audit log');
+      }
+      return data;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('permission denied') || msg.includes('42501') || msg.includes('row-level security')) {
+        return null;
+      }
+      throw err;
+    }
   }
 
   /**
@@ -1000,6 +1070,119 @@ export function createContabilitaService(db: TypedSupabaseClient) {
     } catch {
       // L'eventuale errore di invio notifica in-app non deve annullare l'emissione contabile già confermata.
     }
+  }
+
+  async function caricaBollettinoConRigheInterno(
+    bollettinoId: string,
+    condominioId: string,
+  ): Promise<{ bollettino: IBollettino; righe: IBollettinoRiga[] } | null> {
+    const { data: bollettino, error } = await db
+      .from('bollettini')
+      .select('*')
+      .eq('id', bollettinoId)
+      .eq('condominio_id', condominioId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!bollettino) return null;
+
+    const righe = unwrap(
+      await db
+        .from('bollettini_righe')
+        .select('*')
+        .eq('bollettino_id', bollettinoId)
+        .eq('condominio_id', condominioId),
+    );
+
+    return { bollettino, righe };
+  }
+
+  /**
+   * Ricalcola `importo_pagato_centesimi` e `stato` dei bollettini collegati alle `rate_dettaglio` aggiornate.
+   */
+  async function aggiornaBollettiniCollegatiARate(
+    condominioId: string,
+    rateIds: readonly string[],
+    bollettiniIdsNoti: readonly (string | null | undefined)[] = [],
+  ): Promise<IBollettino[]> {
+    const idSet = new Set<string>(
+      bollettiniIdsNoti.filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+
+    if (rateIds.length > 0) {
+      try {
+        const { data: righeDaRate } = await db
+          .from('bollettini_righe')
+          .select('bollettino_id')
+          .eq('condominio_id', condominioId)
+          .in('rata_dettaglio_id', Array.from(new Set(rateIds)));
+        for (const r of righeDaRate ?? []) {
+          if (r.bollettino_id) idSet.add(r.bollettino_id);
+        }
+      } catch {
+        // Ambiente di test parziale senza bollettini_righe
+      }
+    }
+
+    if (idSet.size === 0) return [];
+
+    const aggiornati: IBollettino[] = [];
+    for (const bollettinoId of idSet) {
+      const caricato = await caricaBollettinoConRigheInterno(bollettinoId, condominioId);
+      if (!caricato) continue;
+      const boll = caricato.bollettino;
+      if (boll.stato === 'ANNULLATO' || boll.stato === 'RETTIFICATO') continue;
+
+      const rateCollegateIds = Array.from(
+        new Set(
+          caricato.righe
+            .map((r) => r.rata_dettaglio_id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        ),
+      );
+      if (rateCollegateIds.length === 0) continue;
+
+      const { data: rateRows } = await db
+        .from('rate_dettaglio')
+        .select('id, importo_pagato_centesimi, importo_pagato')
+        .eq('condominio_id', condominioId)
+        .in('id', rateCollegateIds);
+
+      const totalePagatoCent = (rateRows ?? []).reduce(
+        (acc, rd) =>
+          acc +
+          normalizzaCentesimi(
+            rd.importo_pagato_centesimi ?? Math.round(Number(rd.importo_pagato ?? 0) * 100),
+          ),
+        0,
+      );
+
+      const totaleDovutoCent = normalizzaCentesimi(boll.totale_centesimi);
+      const nuovoStato: StatoBollettino =
+        totalePagatoCent >= totaleDovutoCent && totaleDovutoCent > 0
+          ? 'PAGATO'
+          : totalePagatoCent > 0
+            ? 'PARZIALMENTE_PAGATO'
+            : boll.data_emissione
+              ? 'EMESSO'
+              : (boll.stato as StatoBollettino);
+
+      const bollAgg = unwrap(
+        await db
+          .from('bollettini')
+          .update({
+            importo_pagato_centesimi: totalePagatoCent,
+            stato: nuovoStato,
+            versione_lock: (boll.versione_lock ?? 1) + 1,
+          })
+          .eq('id', boll.id)
+          .eq('condominio_id', condominioId)
+          .select('*')
+          .single(),
+      );
+      aggiornati.push(bollAgg);
+    }
+
+    return aggiornati;
   }
 
   /**
@@ -1223,8 +1406,54 @@ export function createContabilitaService(db: TypedSupabaseClient) {
       perUnita.set(a.unita_id, curr);
     }
 
+    const soggettoIds = Array.from(
+      new Set(
+        Array.from(perUnita.values())
+          .map((x) => x.soggettoId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    );
+    const utenteIds = Array.from(
+      new Set(
+        Array.from(perUnita.values())
+          .map((x) => x.utenteId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    );
+
+    const nomiSoggetti = new Map<string, string>();
+    const nomiUtenti = new Map<string, string>();
+
+    if (soggettoIds.length > 0) {
+      const { data: soggettiRows } = await db
+        .from('soggetti_contabili')
+        .select('id, nome_denominazione')
+        .eq('condominio_id', condominioId)
+        .in('id', soggettoIds);
+      for (const s of soggettiRows ?? []) {
+        if (s.nome_denominazione?.trim()) {
+          nomiSoggetti.set(s.id, s.nome_denominazione.trim());
+        }
+      }
+    }
+
+    if (utenteIds.length > 0) {
+      const { data: utentiRows } = await db
+        .from('utenti')
+        .select('id, nome_cognome, email')
+        .in('id', utenteIds);
+      for (const ut of utentiRows ?? []) {
+        const nome = ut.nome_cognome?.trim() || ut.email?.trim() || '';
+        if (nome) nomiUtenti.set(ut.id, nome);
+      }
+    }
+
     return unitaRows.map((u) => {
       const info = perUnita.get(u.id);
+      const nomeDest =
+        (info?.soggettoId ? nomiSoggetti.get(info.soggettoId) : undefined) ??
+        (info?.utenteId ? nomiUtenti.get(info.utenteId) : undefined) ??
+        null;
       return {
         id: u.id,
         palazzoId: u.palazzo_id,
@@ -1232,6 +1461,7 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         interno: u.interno,
         utenteId: info?.utenteId ?? null,
         soggettoId: info?.soggettoId ?? null,
+        intestazioneDestinatario: nomeDest,
         haConduttoreAttivo: info?.haConduttoreAttivo ?? false,
         haUsufruttuarioAttivo: info?.haUsufruttuarioAttivo ?? false,
       };
@@ -1636,7 +1866,7 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         input.numeroProgressivo ??
         (await prossimoNumeroProgressivo(input.condominioId, input.esercizioId));
 
-      const statoSpesa: StatoSpesa = giustificativo.spesaCompleta ? 'REGISTRATA' : 'BOZZA';
+      const statoSpesa: StatoSpesa = input.salvaComeBozza ? 'BOZZA' : 'REGISTRATA';
 
       const payload: TablesInsert<'movimenti_contabili'> = {
         condominio_id: input.condominioId,
@@ -1928,7 +2158,7 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         input.descrizione?.trim() ||
         `Fattura n. ${fattura.numeroFattura} — ${ragioneSociale}`;
 
-      const statoSpesa: StatoSpesa = giustificativo.spesaCompleta ? 'REGISTRATA' : 'BOZZA';
+      const statoSpesa: StatoSpesa = input.salvaComeBozza ? 'BOZZA' : 'REGISTRATA';
 
       const payload: TablesInsert<'movimenti_contabili'> = {
         condominio_id: input.condominioId,
@@ -2116,9 +2346,8 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         input.numeroProgressivo ??
         (await prossimoNumeroProgressivo(input.condominioId, input.esercizioId));
 
-      // Una spesa senza giustificativo resta in BOZZA ("incompleta", RC-B3)
-      const statoSpesa: StatoSpesa =
-        input.salvaComeBozza || !giustificativo.spesaCompleta ? 'BOZZA' : 'REGISTRATA';
+      // Una spesa senza giustificativo resta comunque registrata in contabilità, ma è segnata "incompleta" finché manca il file (RC-B3)
+      const statoSpesa: StatoSpesa = input.salvaComeBozza ? 'BOZZA' : 'REGISTRATA';
 
       const movPayload: TablesInsert<'movimenti_contabili'> = {
         condominio_id: input.condominioId,
@@ -2589,10 +2818,12 @@ export function createContabilitaService(db: TypedSupabaseClient) {
 
         unita = unitaRiparto.map((u) => ({
           unitaId: u.id,
+          interno: u.interno,
           unitaInterno: u.interno,
           millesimi: millesimiMap.get(u.id) ?? 0,
           utenteId: u.utenteId,
           soggettoId: u.soggettoId,
+          intestazioneDestinatario: u.intestazioneDestinatario ?? undefined,
         }));
       }
 
@@ -3208,21 +3439,28 @@ export function createContabilitaService(db: TypedSupabaseClient) {
           .single(),
       );
 
-      // 2. Inserisce le righe del nuovo bollettino
-      const righeSorgente: RigaControlloBollettinoInput[] =
-        esitoRettifica.nuoveRighe.length > 0
-          ? esitoRettifica.nuoveRighe
-          : caricato.righe.map((r, idx) => ({
-              unitaId: r.unita_id,
-              rataDettaglioId: r.rata_dettaglio_id,
-              gestioneId: r.gestione_id,
-              descrizione: r.descrizione,
-              importoCent:
-                idx === 0 && caricato.righe.length === 1
-                  ? esitoRettifica.nuovoBollettino.totale_centesimi
-                  : r.importo_centesimi,
-              dataScadenza: esitoRettifica.nuovoBollettino.data_scadenza,
-            }));
+      // 2. Inserisce le righe del nuovo bollettino (ripartendo proporzionalmente su tutte le righe se multi-riga)
+      const righeSorgente: RigaControlloBollettinoInput[] = (() => {
+        if (esitoRettifica.nuoveRighe.length > 0) {
+          return esitoRettifica.nuoveRighe;
+        }
+        if (caricato.righe.length === 0) return [];
+        const righeRipartite = ripartisciTotaleSuRigheBollettino(
+          caricato.righe.map((r) => ({
+            r,
+            importoCent: r.importo_centesimi,
+          })),
+          esitoRettifica.nuovoBollettino.totale_centesimi,
+        );
+        return righeRipartite.map(({ r, importoCent }) => ({
+          unitaId: r.unita_id,
+          rataDettaglioId: r.rata_dettaglio_id,
+          gestioneId: r.gestione_id,
+          descrizione: r.descrizione,
+          importoCent,
+          dataScadenza: esitoRettifica.nuovoBollettino.data_scadenza,
+        }));
+      })();
 
       let nuoveRigheInserite: IBollettinoRiga[] = [];
       if (righeSorgente.length > 0) {
@@ -3239,6 +3477,58 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         nuoveRigheInserite = unwrap(
           await db.from('bollettini_righe').insert(righePayload).select('*'),
         );
+      }
+
+      // 2b. Riallinea le rate_dettaglio collegate al nuovo bollettino e ai nuovi importi dovuti (B-11)
+      const rateIdsDaRiallineare = nuoveRigheInserite
+        .map((r) => r.rata_dettaglio_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+      if (rateIdsDaRiallineare.length > 0) {
+        const { data: rateCorrenti } = await db
+          .from('rate_dettaglio')
+          .select('*')
+          .in('id', rateIdsDaRiallineare);
+        const mappaRate = new Map((rateCorrenti ?? []).map((rd) => [rd.id, rd]));
+
+        for (const riga of nuoveRigheInserite) {
+          if (!riga.rata_dettaglio_id) continue;
+          const rataCurr = mappaRate.get(riga.rata_dettaglio_id);
+          const nuovoDovutoCent = normalizzaCentesimi(riga.importo_centesimi);
+          const pagatoCent = normalizzaCentesimi(
+            rataCurr?.importo_pagato_centesimi ?? Math.round(Number(rataCurr?.importo_pagato ?? 0) * 100),
+          );
+          const nuovoStatoLegacy: 'PAGATO' | 'DA_PAGARE' =
+            pagatoCent >= nuovoDovutoCent && nuovoDovutoCent > 0 ? 'PAGATO' : 'DA_PAGARE';
+          const nuovoStatoModello: 'PAGATA' | 'PARZIALMENTE_PAGATA' | 'EMESSA' =
+            pagatoCent >= nuovoDovutoCent && nuovoDovutoCent > 0
+              ? 'PAGATA'
+              : pagatoCent > 0
+                ? 'PARZIALMENTE_PAGATA'
+                : 'EMESSA';
+
+          await db
+            .from('rate_dettaglio')
+            .update({
+              bollettino_id: nuovoBollettino.id,
+              importo_dovuto_centesimi: nuovoDovutoCent,
+              importo_dovuto: centsToEuro(nuovoDovutoCent),
+              data_esigibilita: nuovoBollettino.data_scadenza,
+              stato: nuovoStatoLegacy,
+              stato_rata_modello: nuovoStatoModello,
+            })
+            .eq('id', riga.rata_dettaglio_id);
+        }
+
+        try {
+          await db
+            .from('riconciliazioni_log')
+            .update({ bollettino_id: nuovoBollettino.id })
+            .eq('bollettino_id', caricato.bollettino.id)
+            .eq('condominio_id', input.condominioId);
+        } catch {
+          // Best effort sul log riconciliazioni in ambienti di test parziali
+        }
       }
 
       // 3. Aggiorna il bollettino originale con stato ANNULLATO/RETTIFICATO e puntatore sostituito_da_id
@@ -3286,7 +3576,7 @@ export function createContabilitaService(db: TypedSupabaseClient) {
     /**
      * Registra esplicitamente un evento nel registro di audit contabile (`audit_logs`).
      */
-    async registraAuditLogContabile(evento: EventoAuditContabile): Promise<IAuditLog> {
+    async registraAuditLogContabile(evento: EventoAuditContabile): Promise<IAuditLog | null> {
       return registraEventoAudit(evento);
     },
 
@@ -3573,6 +3863,14 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         }
       }
 
+      const bollettiniAggiornati = await aggiornaBollettiniCollegatiARate(
+        input.condominioId,
+        rateAggiornate.map((r) => r.id),
+        esitoImputazione.imputazioni
+          .filter((imp) => imp.tipoDebito === 'RATA')
+          .map((imp) => imp.bollettinoId),
+      );
+
       const auditLog = await registraEventoAudit({
         ...esitoImputazione.eventoAudit,
         recordId: transazioneBancaria.id,
@@ -3583,6 +3881,7 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         pagamentiRate,
         riconciliazioniLog,
         rateAggiornate,
+        bollettiniAggiornati,
         saldiPregressiAggiornati,
         esitoImputazione,
         auditLog,
@@ -3678,6 +3977,12 @@ export function createContabilitaService(db: TypedSupabaseClient) {
         }
       }
 
+      const bollettiniAggiornati = await aggiornaBollettiniCollegatiARate(
+        input.condominioId,
+        rateRiaperte.map((r) => r.id),
+        rateRiaperte.map((r) => r.bollettino_id),
+      );
+
       const auditLog = await registraEventoAudit({
         ...esitoStorno.eventoAudit,
         recordId: transazioneStorno.id,
@@ -3686,6 +3991,7 @@ export function createContabilitaService(db: TypedSupabaseClient) {
       return {
         transazioneStorno,
         rateRiaperte,
+        bollettiniAggiornati,
         saldiPregressiRiaperti,
         esitoStorno,
         auditLog,
@@ -4789,18 +5095,50 @@ export function createContabilitaService(db: TypedSupabaseClient) {
       });
 
       const crediti = await caricaCreditiVersoCondomini(input.esercizioId);
+      const testateEsercizio = unwrap(
+        await db
+          .from('rate_testata')
+          .select('id')
+          .eq('esercizio_id', input.esercizioId),
+      );
+      let incassiRateCent = 0;
+      if (testateEsercizio.length > 0) {
+        const dettagliIncassati = unwrap(
+          await db
+            .from('rate_dettaglio')
+            .select('importo_pagato_centesimi, importo_pagato')
+            .in('rata_testata_id', testateEsercizio.map((t) => t.id)),
+        );
+        for (const d of dettagliIncassati) {
+          incassiRateCent = normalizzaCentesimi(
+            incassiRateCent +
+              (d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100)),
+          );
+        }
+      }
+
       const fondi = unwrap(await db.from('fondi').select('*').eq('condominio_id', input.condominioId)).filter(
         (f) => f.stato !== 'CHIUSO' && (!f.esercizio_id || f.esercizio_id === input.esercizioId),
       );
 
-      const riepilogo = costruisciRiepilogoFinanziarioLogic({
-        saldoInizialeContoCent: input.saldoInizialeContoCent ?? esercizio.saldo_iniziale_conto_centesimi ?? 0,
-        saldoInizialeCassaCent: input.saldoInizialeCassaCent ?? esercizio.saldo_iniziale_cassa_centesimi ?? 0,
-        movimenti: movimentiCassa.map((m) => ({
+      const movimentiRiepilogo: Array<{ importoCent: number; segno: '+' | '-'; mezzo: 'CONTO' | 'CASSA' }> =
+        movimentiCassa.map((m) => ({
           importoCent: centesimiMovimento(m),
           segno: m.segno,
           mezzo: m.eccezione_conto_corrente ? 'CASSA' : 'CONTO',
-        })),
+        }));
+      if (incassiRateCent > 0) {
+        movimentiRiepilogo.push({
+          importoCent: incassiRateCent,
+          segno: '+',
+          mezzo: 'CONTO',
+        });
+      }
+
+      const riepilogo = costruisciRiepilogoFinanziarioLogic({
+        saldoInizialeContoCent: input.saldoInizialeContoCent ?? esercizio.saldo_iniziale_conto_centesimi ?? 0,
+        saldoInizialeCassaCent: input.saldoInizialeCassaCent ?? esercizio.saldo_iniziale_cassa_centesimi ?? 0,
+        movimenti: movimentiRiepilogo,
         saldoFinaleContoDichiaratoCent: input.saldoFinaleContoDichiaratoCent,
         saldoFinaleCassaDichiaratoCent: input.saldoFinaleCassaDichiaratoCent,
         creditiVersoCondomini: crediti,
@@ -5177,6 +5515,157 @@ export function createContabilitaService(db: TypedSupabaseClient) {
       );
       const auditLog = await registraEventoAudit(regolazione.eventoAudit);
       return { conguaglio: aggiornato, regolazione, auditLog };
+    },
+
+    /**
+     * Apre/crea un nuovo esercizio contabile per il condominio e predispone la gestione ordinaria predefinita (B-05).
+     */
+    async creaEsercizioContabile(
+      input: CreaEsercizioContabileServiceInput,
+    ): Promise<IEsercizioContabile> {
+      const anno = Math.trunc(input.anno);
+      if (!Number.isFinite(anno) || anno < 1990 || anno > 2100) {
+        throw new RangeError('L’anno dell’esercizio deve essere compreso tra 1990 e 2100.');
+      }
+      const dataInizio = input.dataInizio.trim().slice(0, 10);
+      const dataFine = input.dataFine.trim().slice(0, 10);
+      if (!dataInizio || !dataFine || dataFine <= dataInizio) {
+        throw new Error('La data di fine esercizio deve essere successiva alla data di inizio.');
+      }
+
+      const saldoConto = normalizzaCentesimi(input.saldoInizialeContoCent ?? 0);
+      const saldoCassa = normalizzaCentesimi(input.saldoInizialeCassaCent ?? 0);
+      if (saldoConto < 0 || saldoCassa < 0) {
+        throw new RangeError('I saldi iniziali non possono essere negativi.');
+      }
+
+      const fineDate = new Date(`${dataFine}T12:00:00Z`);
+      fineDate.setUTCDate(fineDate.getUTCDate() + 180);
+      const scadenza180 = fineDate.toISOString().slice(0, 10);
+
+      const esercizio = unwrap(
+        await db
+          .from('esercizi_contabili')
+          .insert({
+            condominio_id: input.condominioId,
+            anno,
+            data_inizio: dataInizio,
+            data_fine: dataFine,
+            stato: 'PREVENTIVO',
+            stato_modello: 'APERTO',
+            stato_rendiconto: 'IN_PREPARAZIONE',
+            saldo_iniziale_conto_centesimi: saldoConto,
+            saldo_iniziale_cassa_centesimi: saldoCassa,
+            scadenza_approvazione_180gg: scadenza180,
+            autore_id: input.autoreId ?? null,
+          })
+          .select('*')
+          .single(),
+      );
+
+      // Crea best-effort la gestione ordinaria predefinita
+      try {
+        await db.from('gestioni_esercizio').insert({
+          condominio_id: input.condominioId,
+          esercizio_id: esercizio.id,
+          nome: `Gestione Ordinaria ${anno}`,
+          tipo: 'ORDINARIA',
+          stato: 'ATTIVA',
+          autore_id: input.autoreId ?? null,
+        });
+      } catch {
+        // Ignora se già presente o non necessario
+      }
+
+      return esercizio;
+    },
+
+    /**
+     * Verifica ed emette in blocco tutti i bollettini indicati (BOZZA -> VERIFICATO -> EMESSO) (B-12).
+     */
+    async emettiBollettiniInBlocco(
+      input: EmettiBollettiniInBloccoServiceInput,
+    ): Promise<EmettiBollettiniInBloccoServiceOutput> {
+      const emessi: IBollettino[] = [];
+      const falliti: Array<{ bollettinoId: string; errore: string }> = [];
+
+      for (const bollettinoId of input.bollettinoIds) {
+        try {
+          const caricato = await this.getBollettinoConRighe(bollettinoId, input.condominioId);
+          if (!caricato) {
+            falliti.push({ bollettinoId, errore: 'Bollettino non trovato.' });
+            continue;
+          }
+          if (caricato.bollettino.stato === 'BOZZA') {
+            await this.verificaBollettino({
+              bollettinoId,
+              condominioId: input.condominioId,
+            });
+          }
+          const esito = await this.emettiBollettino({
+            bollettinoId,
+            condominioId: input.condominioId,
+            confermaEsplicitaAdmin: true,
+            confermatoDa: input.confermatoDa,
+            dataEmissione: input.dataEmissione,
+          });
+          emessi.push(esito.bollettino);
+        } catch (err) {
+          falliti.push({
+            bollettinoId,
+            errore: err instanceof Error ? err.message : 'Errore durante l’emissione.',
+          });
+        }
+      }
+
+      return { emessi, falliti };
+    },
+
+    /**
+     * Registra un sollecito formale di pagamento e invia una notifica in-app al condòmino (B-18).
+     */
+    async inviaSollecitoMorosita(
+      input: InviaSollecitoMorositaServiceInput,
+    ): Promise<InviaSollecitoMorositaServiceOutput> {
+      const livello = input.livelloGravita ?? 1;
+      const sollecito = unwrap(
+        await db
+          .from('solleciti_morosita')
+          .insert({
+            unita_id: input.unitaId,
+            utente_id: input.utenteId ?? null,
+            rata_dettaglio_id: input.rataDettaglioId ?? null,
+            livello_gravita: livello,
+          })
+          .select('id')
+          .single(),
+      );
+
+      let notificaInviata = false;
+      if (input.utenteId) {
+        const importo = `${(normalizzaCentesimi(input.importoScadutoCent) / 100).toFixed(2).replace('.', ',')} €`;
+        const contesto = input.nomeCondominio ? ` (${input.nomeCondominio})` : '';
+        try {
+          const { error } = await db.from('notifiche').insert({
+            utente_id: input.utenteId,
+            condominio_id: input.condominioId,
+            titolo: `Promemoria pagamento quota condominiale${contesto}`,
+            corpo: `Risulta un importo scaduto di ${importo}. Ti invitiamo a regolarizzare il versamento appena possibile.`,
+            tipo: 'SOLLECITO_PAGAMENTO',
+            riferimento_tabella: 'solleciti_morosita',
+            riferimento_id: sollecito.id,
+            letta: false,
+          });
+          if (!error) notificaInviata = true;
+        } catch {
+          // Best-effort notifica in-app
+        }
+      }
+
+      return {
+        sollecitoId: sollecito.id,
+        notificaInviata,
+      };
     },
   };
 }

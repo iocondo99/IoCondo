@@ -6,6 +6,7 @@ import {
   assertEmissioneRateConsentita,
   assertModificaBollettinoConsentita,
   assertPreventivoModificabile,
+  calcolaScadenzePianoRate,
   calcolaTotalePreventivoDaVoci,
   creaNuovaVersionePreventivo,
   emettiBollettino,
@@ -17,14 +18,17 @@ import {
   ErroreTransizioneBollettinoNonValida,
   ErroreTransizionePreventivoNonValida,
   eseguiControlliPreEmissione,
+  generaCsvTabella,
   generaPianoRate,
   individuaBollettiniImpattatiDaRicalcolo,
+  isBollettinoScaduto,
   normalizzaStatoBollettino,
   normalizzaStatoPreventivo,
   preparaNotificheBollettinoEmesso,
   raggruppaRateInBollettini,
   registraIncassoSuBollettino,
   rettificaBollettinoEmesso,
+  ripartisciTotaleSuRigheBollettino,
   risolviSoggettoPaganteUnita,
   validaEmissioneRateDaPreventivo,
   validaModificaBollettino,
@@ -897,7 +901,7 @@ describe('createContabilitaService — Preventivi, Piano Rate, Bollettini e Audi
       autoreId: 'admin-1',
     });
     assert.equal(preventivoApprovato.stato, 'APPROVATO');
-    assert.equal(auditPrev.azione, 'APPROVAZIONE_PREVENTIVO');
+    assert.equal(auditPrev?.azione, 'APPROVAZIONE_PREVENTIVO');
 
     // 4. Genera piano rate e bollettini bozza per proprietario con 2 unità (T13: 50 + 30 millesimi = 800,00 €)
     const pianoRes = await service.generaPianoRateEBozzeBollettini({
@@ -1114,5 +1118,177 @@ describe('createContabilitaService — Preventivi, Piano Rate, Bollettini e Audi
       utentiGiaNotificati: ['utente-bianchi'],
     });
     assert.equal(duplicate.length, 0);
+  });
+
+  it('calcolaScadenzePianoRate, ripartisciTotaleSuRigheBollettino, isBollettinoScaduto e generaCsvTabella (B-11, B-17, UI)', () => {
+    // 1. B-17: cadenza AUTO e fine mese preservata
+    const auto4 = calcolaScadenzePianoRate({
+      primaScadenzaIso: '2026-01-31',
+      numeroRate: 4,
+      cadenzaMesi: 'AUTO',
+      annoEsercizio: 2026,
+    });
+    assert.equal(auto4.scadenze.length, 4);
+    assert.deepEqual(
+      auto4.scadenze.map((s) => s.dataScadenza),
+      ['2026-01-31', '2026-04-30', '2026-07-31', '2026-10-31'],
+    );
+    assert.equal(auto4.avviso, null);
+
+    // Sforamento nell'anno successivo con 6 rate trimestrali e avviso automatico con 5 rate su 12 mesi
+    const trim6 = calcolaScadenzePianoRate({
+      primaScadenzaIso: '2026-03-01',
+      numeroRate: 6,
+      cadenzaMesi: 3,
+      annoEsercizio: 2026,
+    });
+    assert.equal(trim6.scadenze[5]!.dataScadenza, '2027-06-01');
+    const auto5 = calcolaScadenzePianoRate({
+      primaScadenzaIso: '2026-01-15',
+      numeroRate: 5,
+      cadenzaMesi: 'AUTO',
+      annoEsercizio: 2026,
+    });
+    assert.equal(auto5.scadenze.length, 5);
+    assert.match(auto5.avviso ?? '', /12 mesi/);
+
+    // 2. B-11: ripartisciTotaleSuRigheBollettino mantiene somma esatta al centesimo
+    const righeRipartite = ripartisciTotaleSuRigheBollettino(
+      [
+        { unitaId: 'u1', descrizione: 'Quota A', importoCent: 10_000 },
+        { unitaId: 'u2', descrizione: 'Quota B', importoCent: 20_000 },
+        { unitaId: 'u3', descrizione: 'Quota C', importoCent: 30_000 },
+      ],
+      35_000,
+    );
+    assert.equal(
+      righeRipartite.reduce((acc, r) => acc + r.importoCent, 0),
+      35_000,
+    );
+
+    // 3. B-12: isBollettinoScaduto
+    assert.equal(isBollettinoScaduto({ stato: 'EMESSO', data_scadenza: '2026-01-10' }, '2026-01-11'), true);
+    assert.equal(isBollettinoScaduto({ stato: 'PARZIALMENTE_PAGATO', data_scadenza: '2026-01-10' }, '2026-01-11'), true);
+    assert.equal(isBollettinoScaduto({ stato: 'PAGATO', data_scadenza: '2026-01-10' }, '2026-01-11'), false);
+    assert.equal(isBollettinoScaduto({ stato: 'BOZZA', data_scadenza: '2026-01-10' }, '2026-01-11'), false);
+
+    // 4. CSV UTF-8 con escape virgolette/separatore
+    const csv = generaCsvTabella(['Col "1"', 'Valore'], [['A;B', '12,50']]);
+    assert.ok(csv.startsWith('\uFEFF"Col ""1""";Valore\n'));
+    assert.ok(csv.includes('"A;B";12,50'));
+  });
+
+  it('auditClientSide=false evita INSERT su audit_logs, emissione in blocco e rettifica multi-riga riallinea rate_dettaglio (B-01, B-02, B-11, B-12)', async () => {
+    const { db, store } = creaMockSupabase();
+    store.audit_logs = [];
+    store.riconciliazioni_log = [
+      { id: 'ric-1', condominio_id: 'condo-1', incasso_id: 'inc-1', bollettino_id: 'boll-orig', rata_dettaglio_id: 'rd-1', importo_imputato_centesimi: 5_000 },
+    ];
+    store.rate_dettaglio = [
+      {
+        id: 'rd-1',
+        rata_testata_id: 'rt-1',
+        unita_id: 'u-1',
+        bollettino_id: 'boll-orig',
+        importo_dovuto: 200,
+        importo_dovuto_centesimi: 20_000,
+        importo_pagato: 0,
+        importo_pagato_centesimi: 0,
+        stato: 'DA_PAGARE',
+        data_esigibilita: '2026-04-01',
+      },
+      {
+        id: 'rd-2',
+        rata_testata_id: 'rt-1',
+        unita_id: 'u-2',
+        bollettino_id: 'boll-orig',
+        importo_dovuto: 100,
+        importo_dovuto_centesimi: 10_000,
+        importo_pagato: 0,
+        importo_pagato_centesimi: 0,
+        stato: 'DA_PAGARE',
+        data_esigibilita: '2026-04-01',
+      },
+    ];
+    store.bollettini = [
+      {
+        id: 'boll-orig',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-1',
+        anno: 2026,
+        numero_progressivo: 10,
+        destinatario_utente_id: null,
+        destinatario_soggetto_id: null,
+        intestazione_destinatario: 'Rossi Mario',
+        totale_centesimi: 30_000,
+        importo_pagato_centesimi: 0,
+        data_emissione: '2026-03-20',
+        data_scadenza: '2026-04-01',
+        stato: 'EMESSO',
+        causale_versamento: 'Rata 1',
+        versione: 1,
+        versione_lock: 1,
+      },
+      {
+        id: 'boll-bozza-1',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-1',
+        anno: 2026,
+        numero_progressivo: 11,
+        destinatario_utente_id: 'utente-verdi',
+        destinatario_soggetto_id: null,
+        intestazione_destinatario: 'Verdi Anna',
+        totale_centesimi: 12_000,
+        importo_pagato_centesimi: 0,
+        data_emissione: null,
+        data_scadenza: '2026-04-15',
+        stato: 'BOZZA',
+        causale_versamento: 'Rata 1',
+        versione: 1,
+        versione_lock: 1,
+      },
+    ];
+    store.bollettini_righe = [
+      { id: 'br-10a', condominio_id: 'condo-1', bollettino_id: 'boll-orig', rata_dettaglio_id: 'rd-1', unita_id: 'u-1', descrizione: 'Rata 1 - u1', importo_centesimi: 20_000, data_scadenza: '2026-04-01' },
+      { id: 'br-10b', condominio_id: 'condo-1', bollettino_id: 'boll-orig', rata_dettaglio_id: 'rd-2', unita_id: 'u-2', descrizione: 'Rata 1 - u2', importo_centesimi: 10_000, data_scadenza: '2026-04-01' },
+      { id: 'br-11', condominio_id: 'condo-1', bollettino_id: 'boll-bozza-1', rata_dettaglio_id: null, unita_id: 'u-3', descrizione: 'Rata 1 - u3', importo_centesimi: 12_000, data_scadenza: '2026-04-15' },
+    ];
+
+    const serviceNoClientAudit = createContabilitaService(db, { auditClientSide: false });
+
+    // B-12: emissione in blocco senza audit INSERT
+    const blocco = await serviceNoClientAudit.emettiBollettiniInBlocco({
+      condominioId: 'condo-1',
+      bollettinoIds: ['boll-bozza-1'],
+      confermatoDa: 'admin-1',
+      dataEmissione: '2026-03-25',
+    });
+    assert.equal(blocco.emessi.length, 1);
+    assert.equal(blocco.falliti.length, 0);
+    assert.equal(blocco.emessi[0]!.stato, 'EMESSO');
+    assert.equal(store.audit_logs.length, 0);
+
+    // B-11: rettifica con stato RETTIFICATO + ridistribuzione multi-riga + riallineamento rate_dettaglio e riconciliazioni
+    const rett = await serviceNoClientAudit.rettificaBollettinoEmesso({
+      bollettinoOriginaleId: 'boll-orig',
+      condominioId: 'condo-1',
+      nuovoTotaleCent: 24_000,
+      nuovaDataScadenza: '2026-04-20',
+      motivoRettifica: 'Accordo assemblea riduzione quota',
+      statoOriginalePostRettifica: 'RETTIFICATO',
+      autoreId: 'admin-1',
+    });
+    assert.equal(rett.bollettinoOriginaleAnnullato.stato, 'RETTIFICATO');
+    assert.equal(rett.nuovoBollettino.totale_centesimi, 24_000);
+    assert.equal(
+      rett.nuoveRighe.reduce((acc, r) => acc + r.importo_centesimi, 0),
+      24_000,
+    );
+    assert.equal(store.rate_dettaglio[0]!.bollettino_id, rett.nuovoBollettino.id);
+    assert.equal(store.rate_dettaglio[0]!.importo_dovuto_centesimi, 16_000);
+    assert.equal(store.rate_dettaglio[1]!.importo_dovuto_centesimi, 8_000);
+    assert.equal(store.rate_dettaglio[0]!.data_esigibilita, '2026-04-20');
+    assert.equal(store.riconciliazioni_log[0]!.bollettino_id, rett.nuovoBollettino.id);
+    assert.equal(store.audit_logs.length, 0);
   });
 });
