@@ -3,7 +3,11 @@
 
 import { SMTPClient } from 'https://deno.land/x/denomailer@1.6.0/mod.ts';
 
-export type TipoEventoEmail = 'BOLLETTINO_EMESSO' | 'CONVOCAZIONE_ASSEMBLEA' | 'COMUNICAZIONE_IMPORTANTE';
+export type TipoEventoEmail =
+  | 'BOLLETTINO_EMESSO'
+  | 'CONVOCAZIONE_ASSEMBLEA'
+  | 'COMUNICAZIONE_IMPORTANTE'
+  | 'ESTRATTO_CONTO_CONDOMINO';
 
 export interface MittenteAmministratore {
   /** Nome mostrato come mittente (es. "Mario Rossi (IoCondo)"). */
@@ -377,6 +381,79 @@ export function generaTemplateComunicazioneImportante(
     htmlBody: avvolgiLayoutHtml({
       condominioNome: dati.condominioNome,
       titoloBanner: 'Nuova comunicazione importante',
+      contenutoHtml,
+      mittente,
+    }),
+    textBody: textLines.join('\n'),
+  };
+}
+
+export function generaTemplateEstrattoContoCondomino(
+  dati: {
+    condominioNome: string;
+    destinatarioNome?: string | null;
+    unitaLabel: string;
+    annoEsercizio: number;
+    nomeFile: string;
+    quotaConsuntivoCent?: number | null;
+    rateVersateCent?: number | null;
+    saldoConguaglioCent?: number | null;
+  },
+  mittente: MittenteAmministratore,
+): EmailRenderizzata {
+  const saluto = dati.destinatarioNome?.trim()
+    ? `Gentile ${dati.destinatarioNome.trim()},`
+    : 'Gentile Condòmino,';
+  const oggetto = `Estratto conto personale ${dati.annoEsercizio} (${dati.unitaLabel}) - ${dati.condominioNome}`;
+
+  const hasImporti =
+    typeof dati.quotaConsuntivoCent === 'number' &&
+    typeof dati.rateVersateCent === 'number' &&
+    typeof dati.saldoConguaglioCent === 'number';
+
+  const saldoLabel =
+    hasImporti && dati.saldoConguaglioCent! > 0
+      ? `Debito ${formattaEuroDaCentesimi(dati.saldoConguaglioCent!)}`
+      : hasImporti && dati.saldoConguaglioCent! < 0
+        ? `Credito ${formattaEuroDaCentesimi(Math.abs(dati.saldoConguaglioCent!))}`
+        : hasImporti
+          ? 'In pareggio (€ 0,00)'
+          : null;
+
+  const contenutoHtml = `
+    <p style="margin:0 0 12px 0;">${escapeHtml(saluto)}</p>
+    <p style="margin:0 0 16px 0;">l'amministratore ha pubblicato il Suo <strong>estratto conto individuale</strong> per l'esercizio <strong>${dati.annoEsercizio}</strong> del condominio <strong>${escapeHtml(dati.condominioNome)}</strong>.</p>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="background-color:#F8FAFC;border:1px solid #E5E7EB;border-radius:8px;margin-bottom:16px;">
+      <tr><td style="color:#475569;width:42%;">Unità immobiliare</td><td style="font-weight:600;">${escapeHtml(dati.unitaLabel)}</td></tr>
+      <tr><td style="color:#475569;">Documento riservato</td><td>${escapeHtml(dati.nomeFile)}</td></tr>
+      ${hasImporti ? `<tr><td style="color:#475569;">Quota consuntivo</td><td>${escapeHtml(formattaEuroDaCentesimi(dati.quotaConsuntivoCent!))}</td></tr>` : ''}
+      ${hasImporti ? `<tr><td style="color:#475569;">Rate versate</td><td>${escapeHtml(formattaEuroDaCentesimi(dati.rateVersateCent!))}</td></tr>` : ''}
+      ${saldoLabel ? `<tr><td style="color:#475569;">Saldo conguaglio</td><td style="font-weight:700;color:#0D3B66;">${escapeHtml(saldoLabel)}</td></tr>` : ''}
+    </table>
+    <p style="margin:0;color:#475569;font-size:14px;">Il documento PDF è strettamente personale ed è consultabile esclusivamente dal Suo profilo nella sezione <strong>Documenti</strong> dell'app IoCondo.</p>
+  `;
+
+  const footer = costruisciNotaFooter(mittente);
+  const textLines = [
+    saluto,
+    '',
+    `L'amministratore ha pubblicato il Suo estratto conto individuale per l'esercizio ${dati.annoEsercizio} (${dati.condominioNome}).`,
+    `- Unità immobiliare: ${dati.unitaLabel}`,
+    `- Documento riservato: ${dati.nomeFile}`,
+    hasImporti ? `- Quota consuntivo: ${formattaEuroDaCentesimi(dati.quotaConsuntivoCent!)}` : null,
+    hasImporti ? `- Rate versate: ${formattaEuroDaCentesimi(dati.rateVersateCent!)}` : null,
+    saldoLabel ? `- Saldo conguaglio: ${saldoLabel}` : null,
+    '',
+    "Il documento PDF è strettamente riservato ed è consultabile nella sezione Documenti dell'app IoCondo.",
+    '',
+    footer.text,
+  ].filter((l): l is string => l !== null);
+
+  return {
+    oggetto,
+    htmlBody: avvolgiLayoutHtml({
+      condominioNome: dati.condominioNome,
+      titoloBanner: `Estratto conto personale ${dati.annoEsercizio}`,
       contenutoHtml,
       mittente,
     }),

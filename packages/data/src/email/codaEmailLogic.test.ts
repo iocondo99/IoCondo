@@ -9,6 +9,7 @@ import {
   generaTemplateBollettinoEmesso,
   generaTemplateComunicazioneImportante,
   generaTemplateConvocazioneAssemblea,
+  generaTemplateEstrattoContoCondomino,
   isEmailValida,
 } from './codaEmailLogic.ts';
 
@@ -160,4 +161,28 @@ test('retry/backoff esponenziale, idempotenza e riepilogo/filtri coda', () => {
   assert.equal(filtraCodaEmail(righe, { stato: 'IN_ATTESA' }).length, 2);
   assert.equal(filtraCodaEmail(righe, { tipoEvento: 'BOLLETTINO_EMESSO' }).length, 2);
   assert.equal(filtraCodaEmail(righe, { search: 'acqua' }).length, 1);
+});
+
+test('generaTemplateEstrattoContoCondomino: genera email riservata con riepilogo unita', () => {
+  const mittente = costruisciMittenteAmministratore({
+    nomeCognome: 'Mario Rossi',
+    email: 'mario@rossi.it',
+  });
+  const res = generaTemplateEstrattoContoCondomino(
+    {
+      condominioNome: 'Condominio Parco',
+      destinatarioNome: 'Luca Bianchi',
+      unitaLabel: 'Palazzo A · Int. 1',
+      annoEsercizio: 2026,
+      nomeFile: 'estratto-conto-2026-int-1.pdf',
+      quotaConsuntivoCent: 50000,
+      rateVersateCent: 45000,
+      saldoConguaglioCent: 5000,
+    },
+    mittente,
+  );
+  assert.match(res.oggetto, /Estratto conto personale 2026/);
+  assert.match(res.htmlBody, /Palazzo A · Int\. 1/);
+  assert.match(res.htmlBody, /Debito € 50,00/);
+  assert.match(res.textBody, /strettamente riservato/i);
 });

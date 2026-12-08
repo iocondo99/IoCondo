@@ -82,3 +82,35 @@ export async function stampaDocumentoPdfHtml(options: {
     }, 60);
   });
 }
+
+/**
+ * Avvia il download diretto di un file PDF binario (`Uint8Array`) su Web
+ * oppure delega alla stampa/salvataggio nativo tramite `htmlFallback` su iOS/Android.
+ */
+export async function scaricaDocumentoPdfBinario(options: {
+  bytes: Uint8Array;
+  nomeFile: string;
+  htmlFallback?: string;
+}): Promise<boolean> {
+  if (Platform.OS !== 'web' || typeof document === 'undefined' || typeof Blob === 'undefined') {
+    if (options.htmlFallback) {
+      await stampaDocumentoPdfHtml({
+        html: options.htmlFallback,
+        nomeFile: options.nomeFile,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  const blob = new Blob([options.bytes as BlobPart], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = options.nomeFile.endsWith('.pdf') ? options.nomeFile : `${options.nomeFile}.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}

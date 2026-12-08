@@ -1420,6 +1420,31 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
 - [ ] **Cosa fare:** testare i pulsanti **"Elabora coda ora"** e **"Riprova fallite"** in `/admin/coda-email`.
   **Risultato atteso:** la coda viene elaborata correttamente e le eventuali email `Fallite` vengono rimesse in coda e ritentate.
 
+---
+
+## T. PDF Multi-pagina Contabilità (Generale & Individuale Riservato)
+
+### T1 — Migrazione 29 e deploy Edge Function `accoda-email`
+- [ ] **Cosa fare:** eseguire `supabase/da-applicare/29_email_estratto_conto_condomino.sql` e poi `supabase/da-applicare/29_verifica.sql` nel SQL Editor di Supabase; ridistribuire la Edge Function `accoda-email` (`npx supabase functions deploy accoda-email`).
+  **Risultato atteso:** la query di verifica restituisce `OK` (`ESTRATTO_CONTO_CONDOMINO` ammesso su `public.coda_email`) e la Edge Function accetta l'evento riservato per unità.
+
+### T2 — Fascicolo Rendiconto Generale (6 fogli) da `/admin/contabilita`
+- [ ] **Cosa fare:** accedere come Amministratore, aprire `/admin/contabilita` → scheda **Rendiconto** e premere **"Stampa / Esporta PDF Generale"** e **"Scarica file PDF"**.
+  **Risultato atteso:** viene generato un fascicolo multi-pagina a 6 fogli (Copertina e Nota Sintetica, Riepilogo Finanziario e Fondi, Rendiconto Gestionale Preventivo vs Consuntivo, Piano di Riparto e Conguagli, Registro Cronologico, Piano Rate e Morosità) con paginazione A4 pulita e tutti i totali quadrati.
+- [ ] **Cosa fare:** premere **"Pubblica in Documenti"** e confermare.
+  **Risultato atteso:** il PDF generale viene salvato nella cartella `Rendiconti e Estratti Conto` con visibilità condominiale (`unita_id = null`).
+
+### T3 — Estratto Conto Individuale e Consegna Esclusiva al Singolo Condòmino
+- [ ] **Cosa fare:** dalla scheda **Rendiconto** di `/admin/contabilita`, selezionare l'unità di **Condòmino A** (es. Int. 1) e premere **"Esporta PDF condòmino"** / **"Scarica PDF condòmino"**.
+  **Risultato atteso:** il PDF a 3 fogli contiene esclusivamente i dati, i riparti spese, i bollettini e le rate dell'unità di Condòmino A (nessun dato di altri condòmini).
+- [ ] **Cosa fare:** premere **"Invia solo a questo condòmino"** (oppure dalla riga nel Prospetto Conguagli), verificare i dati nella modale e confermare l'invio riservato (con o senza email privata).
+  **Risultato atteso:** il file PDF viene salvato in `documenti_metadata` con `unita_id` obbligatoriamente valorizzato sull'unità di Condòmino A; Condòmino A riceve la notifica privata e vede il documento in `/documenti`; accedendo come **Condòmino B** (altra unità dello stesso condominio), il file **non compare** in `/documenti` né è leggibile tramite query o link firmato (isolamento RLS).
+
+### T4 — Esportazione PDF personale lato Condòmino (`/spese/[id]` e `/pagamenti`)
+- [ ] **Cosa fare:** accedere come **Condòmino A**, aprire `/spese/[id]` e premere **"Il mio PDF contabile"**, quindi aprire `/pagamenti` e premere **"Estratto conto PDF"**.
+  **Risultato atteso:** il condòmino ottiene il proprio estratto conto PDF multi-pagina relativo esclusivamente alle proprie unità; nessuna possibilità di visualizzare o scaricare i dati di altre unità.
+
+
 
 
 

@@ -54,6 +54,7 @@ const OPZIONI_TIPO: readonly FilterOption[] = [
   { value: 'BOLLETTINO_EMESSO', label: 'Bollettini' },
   { value: 'CONVOCAZIONE_ASSEMBLEA', label: 'Assemblee' },
   { value: 'COMUNICAZIONE_IMPORTANTE', label: 'Comunicazioni' },
+  { value: 'ESTRATTO_CONTO_CONDOMINO', label: 'Estratti conto' },
 ];
 
 function badgeStatoEmail(stato: ICodaEmail['stato']): { status: BadgeStatus; label: string } {

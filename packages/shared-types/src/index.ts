@@ -1111,7 +1111,11 @@ export interface ICodaEmail {
   destinatario_utente_id: string | null;
   destinatario_email: string;
   destinatario_nome: string | null;
-  tipo_evento: 'BOLLETTINO_EMESSO' | 'CONVOCAZIONE_ASSEMBLEA' | 'COMUNICAZIONE_IMPORTANTE';
+  tipo_evento:
+    | 'BOLLETTINO_EMESSO'
+    | 'CONVOCAZIONE_ASSEMBLEA'
+    | 'COMUNICAZIONE_IMPORTANTE'
+    | 'ESTRATTO_CONTO_CONDOMINO';
   riferimento_tabella: string | null;
   riferimento_id: string | null;
   idempotency_key: string;

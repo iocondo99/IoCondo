@@ -67,7 +67,13 @@ import {
   formattaCentsItaliano,
   formattaDataItaliana,
   generaCsvTabella,
+  generaHtmlEstrattoContoCondomino,
+  generaHtmlRendicontoGenerale,
+  generaPdfBinarioEstrattoContoCondomino,
+  generaPdfBinarioRendicontoGenerale,
   isBollettinoScaduto,
+  nomeFileEstrattoContoCondomino,
+  nomeFileRendicontoGenerale,
   validaCompletezzaRendiconto,
   VOCI_SPESA_CATALOGO_DEFAULT,
   type AnalisiMorositaCondominioOutput,
@@ -87,6 +93,7 @@ import {
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useProfilo } from '@/context/ProfiloContext';
 import { usePaginaPiena } from '@/components/layout/AppLayout';
+import { scaricaDocumentoPdfBinario, stampaDocumentoPdfHtml } from '@/lib/stampaPdf';
 import { services } from '@/services';
 
 type TabKey = 'registro' | 'preventivi' | 'bollettini' | 'morosita' | 'rendiconto';
@@ -102,7 +109,8 @@ type ModaleAttiva =
   | 'emetti-rate'
   | 'registra-incasso'
   | 'dettaglio-bollettino'
-  | 'dettaglio-generico';
+  | 'dettaglio-generico'
+  | 'invia-estratto-condomino';
 
 interface VoceScadenziarioRecuperoRow {
   record: IScadenziarioRecuperoCredito;
@@ -487,8 +495,18 @@ function AdminContabilitaContenuto() {
   const [rettificaMotivo, setRettificaMotivo] = useState<string>('');
   const [rettificaErrore, setRettificaErrore] = useState<string | null>(null);
 
-  // Stato Nota sintetica esplicativa in scheda Rendiconto
+  // Stato Nota sintetica esplicativa e PDF contabilità in scheda Rendiconto
   const [notaSinteticaInput, setNotaSinteticaInput] = useState<string>('');
+  const [pdfUnitaSelezionataId, setPdfUnitaSelezionataId] = useState<string>('');
+  const [pdfOperazioneInCorso, setPdfOperazioneInCorso] = useState<boolean>(false);
+  const [confermaPubblicaRendicontoAperto, setConfermaPubblicaRendicontoAperto] = useState<boolean>(false);
+  const [estrattoNotaPersonale, setEstrattoNotaPersonale] = useState<string>('');
+  const [estrattoInviaEmail, setEstrattoInviaEmail] = useState<boolean>(true);
+  const [estrattoDestinatarioPreview, setEstrattoDestinatarioPreview] = useState<{
+    nome: string;
+    email: string | null;
+    unitaEtichetta: string;
+  } | null>(null);
 
   const esercizioSelezionatoRef = useRef<string>('');
   useEffect(() => {
@@ -530,6 +548,12 @@ function AdminContabilitaContenuto() {
     setIncassoUnitaId('');
     setIncassoPagatoreNome('');
     setNotaSinteticaInput('');
+    setPdfUnitaSelezionataId('');
+    setPdfOperazioneInCorso(false);
+    setConfermaPubblicaRendicontoAperto(false);
+    setEstrattoNotaPersonale('');
+    setEstrattoInviaEmail(true);
+    setEstrattoDestinatarioPreview(null);
     setDettaglio(null);
     setDettaglioRiparti([]);
     setBollettinoSelezionato(null);
@@ -658,6 +682,9 @@ function AdminContabilitaContenuto() {
 
         const primaUnitaId = unitaList[0]?.id ?? '';
         setIncassoUnitaId((prev) =>
+          prev && unitaList.some((u) => u.id === prev) ? prev : primaUnitaId,
+        );
+        setPdfUnitaSelezionataId((prev) =>
           prev && unitaList.some((u) => u.id === prev) ? prev : primaUnitaId,
         );
 
@@ -2108,6 +2135,205 @@ function AdminContabilitaContenuto() {
     }
   };
 
+  const opzioniUnitaEstrattoPdf: SelectOption[] = useMemo(
+    () =>
+      unitaCondominio.map((u) => {
+        const res = mappaResidentePerUnita.get(u.id);
+        return {
+          value: u.id,
+          label: res?.nome ? `${u.label} — ${res.nome}` : u.label,
+        };
+      }),
+    [mappaResidentePerUnita, unitaCondominio],
+  );
+
+  const handleEsportaPdfGenerale = async (modalita: 'stampa' | 'download') => {
+    if (!condominio?.id || !esercizioAttivo?.id || pdfOperazioneInCorso) return;
+    setPdfOperazioneInCorso(true);
+    try {
+      const dati = await services.contabilita.caricaDatiRendicontoGeneralePdf(
+        condominio.id,
+        esercizioAttivo.id,
+      );
+      if (notaSinteticaInput.trim().length > 0 && !dati.esercizio.notaSintetica) {
+        dati.esercizio.notaSintetica = notaSinteticaInput.trim();
+      }
+      const nomeFile = nomeFileRendicontoGenerale({
+        condominioNome: dati.condominio.nome,
+        anno: dati.esercizio.anno,
+      });
+      const html = generaHtmlRendicontoGenerale(dati);
+
+      if (modalita === 'download') {
+        const bytes = generaPdfBinarioRendicontoGenerale(dati);
+        await scaricaDocumentoPdfBinario({ bytes, nomeFile, htmlFallback: html });
+        toast.show({
+          tone: 'success',
+          message: `Fascicolo PDF "${nomeFile}" scaricato (6 fogli).`,
+        });
+      } else {
+        await stampaDocumentoPdfHtml({ html, nomeFile });
+      }
+    } catch (err) {
+      toast.show({
+        tone: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile generare il PDF generale del rendiconto.',
+      });
+    } finally {
+      setPdfOperazioneInCorso(false);
+    }
+  };
+
+  const handlePubblicaRendicontoPdfInDocumenti = async () => {
+    if (!condominio?.id || !esercizioAttivo?.id || pdfOperazioneInCorso) return;
+    setConfermaPubblicaRendicontoAperto(false);
+    setPdfOperazioneInCorso(true);
+    try {
+      const esito = await services.contabilita.pubblicaRendicontoGeneralePdfInDocumenti({
+        condominioId: condominio.id,
+        esercizioId: esercizioAttivo.id,
+      });
+      if (!esito.ok) {
+        toast.show({
+          tone: 'error',
+          message: esito.errore || 'Errore nella pubblicazione del fascicolo PDF.',
+        });
+        return;
+      }
+      toast.show({
+        tone: 'success',
+        message: `Fascicolo "${esito.nomeFile}" pubblicato nei Documenti condominiali.`,
+      });
+    } finally {
+      setPdfOperazioneInCorso(false);
+    }
+  };
+
+  const handleEsportaPdfCondomino = async (
+    modalita: 'stampa' | 'download',
+    targetUnitaId?: string,
+  ) => {
+    const unitaId = targetUnitaId || pdfUnitaSelezionataId;
+    if (!condominio?.id || !esercizioAttivo?.id || !unitaId || pdfOperazioneInCorso) return;
+    setPdfOperazioneInCorso(true);
+    try {
+      const dati = await services.contabilita.caricaDatiEstrattoContoCondominoPdf({
+        condominioId: condominio.id,
+        esercizioId: esercizioAttivo.id,
+        unitaId,
+      });
+      const nomeFile = nomeFileEstrattoContoCondomino({
+        condominioNome: dati.condominio.nome,
+        anno: dati.esercizio.anno,
+        interno: dati.unita.interno,
+        nominativo: dati.titolare.nome,
+      });
+      const html = generaHtmlEstrattoContoCondomino(dati);
+
+      if (modalita === 'download') {
+        const bytes = generaPdfBinarioEstrattoContoCondomino(dati);
+        await scaricaDocumentoPdfBinario({ bytes, nomeFile, htmlFallback: html });
+        toast.show({
+          tone: 'success',
+          message: `Estratto conto PDF riservato di ${dati.titolare.nome} scaricato.`,
+        });
+      } else {
+        await stampaDocumentoPdfHtml({ html, nomeFile });
+      }
+    } catch (err) {
+      toast.show({
+        tone: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile generare il PDF individuale del condòmino.',
+      });
+    } finally {
+      setPdfOperazioneInCorso(false);
+    }
+  };
+
+  const apriModaleInviaEstrattoCondomino = async (targetUnitaId?: string) => {
+    const unitaId = targetUnitaId || pdfUnitaSelezionataId;
+    if (!condominio?.id || !esercizioAttivo?.id || !unitaId) {
+      toast.show({ tone: 'warning', message: 'Seleziona un’unità immobiliare.' });
+      return;
+    }
+    setPdfUnitaSelezionataId(unitaId);
+    setEstrattoNotaPersonale('');
+    setPdfOperazioneInCorso(true);
+    try {
+      const dati = await services.contabilita.caricaDatiEstrattoContoCondominoPdf({
+        condominioId: condominio.id,
+        esercizioId: esercizioAttivo.id,
+        unitaId,
+      });
+      setEstrattoDestinatarioPreview({
+        nome: dati.titolare.nome,
+        email: dati.titolare.email ?? null,
+        unitaEtichetta: dati.unita.etichetta,
+      });
+      setEstrattoInviaEmail(Boolean(dati.titolare.email));
+      setModaleAttiva('invia-estratto-condomino');
+    } catch (err) {
+      toast.show({
+        tone: 'error',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile preparare l’invio riservato al condòmino.',
+      });
+    } finally {
+      setPdfOperazioneInCorso(false);
+    }
+  };
+
+  const handleConfermaInviaEstrattoSoloCondomino = async () => {
+    if (!condominio?.id || !esercizioAttivo?.id || !pdfUnitaSelezionataId || pdfOperazioneInCorso) {
+      return;
+    }
+    setPdfOperazioneInCorso(true);
+    try {
+      const esito = await services.contabilita.inviaEstrattoContoPdfSoloAlCondomino({
+        condominioId: condominio.id,
+        esercizioId: esercizioAttivo.id,
+        unitaId: pdfUnitaSelezionataId,
+        notaAmministratore: estrattoNotaPersonale.trim() || null,
+        inviaAncheEmail: estrattoInviaEmail,
+        autoreId: profilo?.id ?? null,
+      });
+      if (!esito.ok) {
+        toast.show({
+          tone: 'error',
+          message: esito.errore || 'Invio riservato non riuscito.',
+        });
+        return;
+      }
+      setModaleAttiva(null);
+      if (esito.emailAvviso) {
+        toast.show({
+          tone: 'warning',
+          message: `Inviato nei Documenti riservati di ${esito.destinatarioNome}. ${esito.emailAvviso}`,
+        });
+      } else if (esito.emailAccodata && esito.destinatarioEmail) {
+        toast.show({
+          tone: 'success',
+          message: `PDF riservato inviato esclusivamente a ${esito.destinatarioNome} (Documenti + email a ${esito.destinatarioEmail}).`,
+        });
+      } else {
+        toast.show({
+          tone: 'success',
+          message: `PDF riservato inviato esclusivamente nei Documenti personali di ${esito.destinatarioNome}.`,
+        });
+      }
+    } finally {
+      setPdfOperazioneInCorso(false);
+    }
+  };
+
   // ============================================================================
   // DEFINIZIONE COLONNE PER RESPONSIVEDATAVIEW (5 SCHEDE)
   // ============================================================================
@@ -3031,6 +3257,69 @@ function AdminContabilitaContenuto() {
                 value={notaSinteticaInput}
                 onChangeText={setNotaSinteticaInput}
               />
+
+              <View style={styles.rigaAzioniRapideBollettino}>
+                <Button
+                  variant="primary"
+                  icon="file-text"
+                  label="Stampa / Esporta PDF Generale"
+                  onPress={() => void handleEsportaPdfGenerale('stampa')}
+                  loading={pdfOperazioneInCorso}
+                  disabled={pdfOperazioneInCorso || !esercizioAttivo}
+                />
+                <Button
+                  variant="secondary"
+                  icon="download"
+                  label="Scarica file PDF"
+                  onPress={() => void handleEsportaPdfGenerale('download')}
+                  disabled={pdfOperazioneInCorso || !esercizioAttivo}
+                />
+                <Button
+                  variant="secondary"
+                  icon="upload"
+                  label="Pubblica in Documenti"
+                  onPress={() => setConfermaPubblicaRendicontoAperto(true)}
+                  disabled={pdfOperazioneInCorso || !esercizioAttivo}
+                />
+              </View>
+            </Card>
+
+            <Card title="Estratto Conto Individuale (Singolo Condòmino)">
+              <Text style={styles.testoSecondario}>
+                Genera il PDF multi-pagina con i soli conti di una singola unità oppure invialo in
+                modo riservato esclusivamente a quel condòmino (inaccessibile agli altri).
+              </Text>
+              <Select
+                label="Seleziona unità / condòmino destinatario"
+                value={pdfUnitaSelezionataId}
+                options={opzioniUnitaEstrattoPdf}
+                onChange={setPdfUnitaSelezionataId}
+                placeholder="Seleziona unità immobiliare"
+              />
+              <View style={styles.rigaAzioniRapideBollettino}>
+                <Button
+                  variant="secondary"
+                  icon="file-text"
+                  label="Esporta PDF condòmino"
+                  onPress={() => void handleEsportaPdfCondomino('stampa')}
+                  loading={pdfOperazioneInCorso}
+                  disabled={pdfOperazioneInCorso || !pdfUnitaSelezionataId || !esercizioAttivo}
+                />
+                <Button
+                  variant="secondary"
+                  icon="download"
+                  label="Scarica PDF condòmino"
+                  onPress={() => void handleEsportaPdfCondomino('download')}
+                  disabled={pdfOperazioneInCorso || !pdfUnitaSelezionataId || !esercizioAttivo}
+                />
+                <Button
+                  variant="primary"
+                  icon="lock"
+                  label="Invia solo a questo condòmino"
+                  onPress={() => void apriModaleInviaEstrattoCondomino()}
+                  disabled={pdfOperazioneInCorso || !pdfUnitaSelezionataId || !esercizioAttivo}
+                />
+              </View>
             </Card>
 
             <Card title="Fondi Speciali e Accantonamenti (Art. 1135 c.c.)">
@@ -3112,6 +3401,9 @@ function AdminContabilitaContenuto() {
       kpiContabili,
       mappaUnitaLabel,
       notaSinteticaInput,
+      opzioniUnitaEstrattoPdf,
+      pdfOperazioneInCorso,
+      pdfUnitaSelezionataId,
       preventivi,
       rateTestate,
       ricalcoloInCorso,
@@ -3129,7 +3421,7 @@ function AdminContabilitaContenuto() {
     titolo: string;
     descrizione: string;
     campi: { etichetta: string; valore: string }[];
-    azioni: { label: string; icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link'; onPress: () => void | Promise<unknown> }[];
+    azioni: { label: string; icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link' | 'file-text' | 'lock' | 'download'; onPress: () => void | Promise<unknown> }[];
   } => {
     const vuoto = { titolo: 'Dettaglio', descrizione: '', campi: [], azioni: [] };
     if (!dettaglio) return vuoto;
@@ -3339,7 +3631,18 @@ function AdminContabilitaContenuto() {
                     : formattaCentsItaliano(0, true),
             },
           ],
-          azioni: [],
+          azioni: [
+            {
+              label: 'Esporta PDF condòmino',
+              icon: 'file-text',
+              onPress: chiudiEEsegui(() => handleEsportaPdfCondomino('stampa', c.unita_id)),
+            },
+            {
+              label: 'Invia solo al condòmino',
+              icon: 'lock',
+              onPress: chiudiEEsegui(() => apriModaleInviaEstrattoCondomino(c.unita_id)),
+            },
+          ],
         };
       }
     }
@@ -4787,6 +5090,91 @@ function AdminContabilitaContenuto() {
         onCancel={() => setConfermaEmettiTuttiAperto(false)}
         onConfirm={handleConfermaEmettiTuttiInBozza}
       />
+
+      <ConfirmDialog
+        visible={confermaPubblicaRendicontoAperto && modaleAttiva === null}
+        title="Pubblica fascicolo PDF nei Documenti"
+        description={`Il Fascicolo del Rendiconto Generale (${esercizioAttivo ? `Esercizio ${esercizioAttivo.anno}` : 'corrente'}) verrà archiviato nella cartella "Rendiconti e Estratti Conto" e sarà consultabile da tutti i condòmini.`}
+        confirmLabel="Pubblica in Documenti"
+        destructive={false}
+        onCancel={() => setConfermaPubblicaRendicontoAperto(false)}
+        onConfirm={() => void handlePubblicaRendicontoPdfInDocumenti()}
+      />
+
+      <Modal
+        visible={modaleAttiva === 'invia-estratto-condomino'}
+        onClose={() => setModaleAttiva(null)}
+        title="Invia estratto conto riservato"
+        description="Consegna esclusiva al singolo condòmino intestatario."
+        maxWidth={560}
+        actions={
+          <ModalActions>
+            <Button
+              variant="secondary"
+              label="Annulla"
+              onPress={() => setModaleAttiva(null)}
+            />
+            <Button
+              variant="primary"
+              icon="lock"
+              label="Invia solo al condòmino"
+              onPress={() => void handleConfermaInviaEstrattoSoloCondomino()}
+              loading={pdfOperazioneInCorso}
+              disabled={pdfOperazioneInCorso}
+            />
+          </ModalActions>
+        }
+      >
+        <View style={styles.formModale}>
+          <Alert
+            tone="info"
+            message="Privacy garantita: questo PDF contiene esclusivamente i conti dell’unità selezionata e viene salvato con accesso ristretto al solo condòmino destinatario (mai visibile ad altri)."
+          />
+
+          {estrattoDestinatarioPreview ? (
+            <View style={styles.riepilogoBollettinoBox}>
+              <View style={styles.rigaDettaglioGenerico}>
+                <Text style={styles.etichettaDettaglio}>Destinatario unico</Text>
+                <Text style={styles.valoreDettaglio}>{estrattoDestinatarioPreview.nome}</Text>
+              </View>
+              <View style={styles.rigaDettaglioGenerico}>
+                <Text style={styles.etichettaDettaglio}>Unità immobiliare</Text>
+                <Text style={styles.valoreDettaglio}>{estrattoDestinatarioPreview.unitaEtichetta}</Text>
+              </View>
+              <View style={styles.rigaDettaglioGenerico}>
+                <Text style={styles.etichettaDettaglio}>Esercizio</Text>
+                <Text style={styles.valoreDettaglio}>
+                  {esercizioAttivo ? `Anno ${esercizioAttivo.anno}` : 'Corrente'}
+                </Text>
+              </View>
+              <View style={styles.rigaDettaglioGenerico}>
+                <Text style={styles.etichettaDettaglio}>Email personale</Text>
+                <Text style={styles.valoreDettaglio}>
+                  {estrattoDestinatarioPreview.email || 'Nessuna email registrata'}
+                </Text>
+              </View>
+            </View>
+          ) : null}
+
+          <Textarea
+            label="Nota personale per il condòmino (facoltativa)"
+            placeholder="Es. In allegato il riepilogo personale con le rate versate e il saldo di conguaglio..."
+            value={estrattoNotaPersonale}
+            onChangeText={setEstrattoNotaPersonale}
+          />
+
+          <Checkbox
+            label={
+              estrattoDestinatarioPreview?.email
+                ? `Invia anche notifica email privata a ${estrattoDestinatarioPreview.email}`
+                : 'Invia anche notifica email privata (non disponibile: nessuna email registrata)'
+            }
+            checked={Boolean(estrattoDestinatarioPreview?.email) && estrattoInviaEmail}
+            onChange={setEstrattoInviaEmail}
+            disabled={!estrattoDestinatarioPreview?.email}
+          />
+        </View>
+      </Modal>
     </View>
   );
 }

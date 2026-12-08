@@ -13,6 +13,8 @@ export interface AccodaEmailInput {
   riferimentoId: string;
   riferimentoIds?: string[];
   secondaConvocazione?: string | null;
+  unitaId?: string | null;
+  esercizioId?: string | null;
   /** Se true, ricava subito i destinatari tramite RLS senza chiamare prima la Edge Function (es. BOZZA). */
   preferisciLocale?: boolean;
 }
@@ -194,6 +196,8 @@ export function createCodaEmailService(db: TypedSupabaseClient) {
         riferimento_id: input.riferimentoId,
         riferimento_ids: input.riferimentoIds,
         seconda_convocazione: input.secondaConvocazione ?? null,
+        unita_id: input.unitaId ?? null,
+        esercizio_id: input.esercizioId ?? null,
       });
     },
 

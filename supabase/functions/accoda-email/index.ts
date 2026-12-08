@@ -12,6 +12,7 @@ import {
   generaTemplateBollettinoEmesso,
   generaTemplateComunicazioneImportante,
   generaTemplateConvocazioneAssemblea,
+  generaTemplateEstrattoContoCondomino,
   isEmailValida,
   type MittenteAmministratore,
   type TipoEventoEmail,
@@ -23,6 +24,8 @@ interface AccodaEmailPayload {
   riferimento_id?: string;
   riferimento_ids?: string[];
   seconda_convocazione?: string | null;
+  unita_id?: string | null;
+  esercizio_id?: string | null;
   /** true: restituisce solo i destinatari, senza accodare nulla. */
   anteprima?: boolean;
 }
@@ -54,6 +57,7 @@ const TIPI_VALIDI = new Set<TipoEventoEmail>([
   'BOLLETTINO_EMESSO',
   'CONVOCAZIONE_ASSEMBLEA',
   'COMUNICAZIONE_IMPORTANTE',
+  'ESTRATTO_CONTO_CONDOMINO',
 ]);
 
 async function risolviDestinatariCondominio(
@@ -414,6 +418,158 @@ async function preparaRigheComunicazione(params: {
   return { righe, saltateSenzaEmail: 0 };
 }
 
+async function preparaRigheEstrattoContoCondomino(params: {
+  db: Db;
+  condominioId: string;
+  condominioNome: string;
+  amministratoreId: string | null;
+  mittente: MittenteAmministratore;
+  documentoId: string;
+  unitaId: string;
+  esercizioId: string | null;
+}): Promise<{ righe: RigaCodaInsert[]; saltateSenzaEmail: number }> {
+  const {
+    db,
+    condominioId,
+    condominioNome,
+    amministratoreId,
+    mittente,
+    documentoId,
+    unitaId,
+    esercizioId,
+  } = params;
+
+  // Controllo server-side ferreo: il documento deve esistere, appartenere al condominio
+  // ed essere strettamente vincolato a questa singola `unita_id` (mai unita_id null).
+  const { data: doc } = await db
+    .from('documenti_metadata')
+    .select('id, nome_file, unita_id, cartelle_documenti!inner(condominio_id)')
+    .eq('id', documentoId)
+    .maybeSingle();
+
+  const cartellaRel = doc?.cartelle_documenti as { condominio_id?: string } | null;
+  if (!doc || cartellaRel?.condominio_id !== condominioId) {
+    throw new HttpError(404, 'Documento estratto conto non trovato nel condominio');
+  }
+  if (!doc.unita_id || doc.unita_id !== unitaId) {
+    throw new HttpError(400, 'Il documento non è riservato esclusivamente all’unità indicata');
+  }
+
+  const { data: unita } = await db
+    .from('unita_immobiliari')
+    .select('id, interno, palazzi!inner(condominio_id, nome_identificativo)')
+    .eq('id', unitaId)
+    .maybeSingle();
+
+  const palRel = unita?.palazzi as { condominio_id?: string; nome_identificativo?: string } | null;
+  if (!unita || palRel?.condominio_id !== condominioId) {
+    throw new HttpError(404, 'Unità immobiliare non trovata nel condominio');
+  }
+
+  const unitaLabel = palRel?.nome_identificativo
+    ? `${palRel.nome_identificativo} · Int. ${unita.interno}`
+    : `Int. ${unita.interno}`;
+
+  // Destinatari ESCLUSIVAMENTE associati a quella singola unità (anagrafiche attive o ruolo unità)
+  const oggi = new Date().toISOString().slice(0, 10);
+  const [anagRes, ruoliRes] = await Promise.all([
+    db
+      .from('anagrafiche_unita')
+      .select('utente_id')
+      .eq('unita_id', unitaId)
+      .or(`data_fine.is.null,data_fine.gte.${oggi}`),
+    db.from('utente_entita_ruolo').select('utente_id').eq('unita_id', unitaId),
+  ]);
+
+  const userIds = new Set<string>();
+  for (const r of anagRes.data ?? []) if (r.utente_id) userIds.add(r.utente_id);
+  for (const r of ruoliRes.data ?? []) if (r.utente_id) userIds.add(r.utente_id);
+  if (amministratoreId) userIds.delete(amministratoreId);
+
+  if (userIds.size === 0) {
+    return { righe: [], saltateSenzaEmail: 1 };
+  }
+
+  const { data: utenti } = await db
+    .from('utenti')
+    .select('id, email, nome_cognome')
+    .in('id', [...userIds]);
+
+  const destinatari: DestinatarioRisolto[] = [];
+  const viste = new Set<string>();
+  let saltateSenzaEmail = 0;
+
+  for (const u of utenti ?? []) {
+    if (isEmailValida(u.email)) {
+      const emailNorm = u.email.trim().toLowerCase();
+      if (!viste.has(emailNorm)) {
+        viste.add(emailNorm);
+        destinatari.push({ utenteId: u.id, email: emailNorm, nome: u.nome_cognome ?? null });
+      }
+    } else {
+      saltateSenzaEmail++;
+    }
+  }
+
+  let annoEsercizio = new Date().getFullYear();
+  let quotaConsuntivoCent: number | null = null;
+  let rateVersateCent: number | null = null;
+  let saldoConguaglioCent: number | null = null;
+
+  if (esercizioId) {
+    const [{ data: es }, { data: cong }] = await Promise.all([
+      db.from('esercizi_contabili').select('anno').eq('id', esercizioId).eq('condominio_id', condominioId).maybeSingle(),
+      db
+        .from('conguagli_unita')
+        .select('quota_consuntivo_centesimi, rate_versate_centesimi, saldo_conguaglio_centesimi')
+        .eq('condominio_id', condominioId)
+        .eq('esercizio_id', esercizioId)
+        .eq('unita_id', unitaId),
+    ]);
+    if (es?.anno) annoEsercizio = es.anno;
+    if (cong && cong.length > 0) {
+      quotaConsuntivoCent = cong.reduce((s, c) => s + (c.quota_consuntivo_centesimi ?? 0), 0);
+      rateVersateCent = cong.reduce((s, c) => s + (c.rate_versate_centesimi ?? 0), 0);
+      saldoConguaglioCent = quotaConsuntivoCent - rateVersateCent;
+    }
+  }
+
+  const righe: RigaCodaInsert[] = destinatari.map((dest) => {
+    const rendered = generaTemplateEstrattoContoCondomino(
+      {
+        condominioNome,
+        destinatarioNome: dest.nome,
+        unitaLabel,
+        annoEsercizio,
+        nomeFile: doc.nome_file,
+        quotaConsuntivoCent,
+        rateVersateCent,
+        saldoConguaglioCent,
+      },
+      mittente,
+    );
+
+    return {
+      condominio_id: condominioId,
+      amministratore_id: amministratoreId,
+      destinatario_utente_id: dest.utenteId,
+      destinatario_email: dest.email,
+      destinatario_nome: dest.nome,
+      tipo_evento: 'ESTRATTO_CONTO_CONDOMINO',
+      riferimento_tabella: 'documenti_metadata',
+      riferimento_id: doc.id,
+      idempotency_key: costruisciIdempotencyKey('ESTRATTO_CONTO_CONDOMINO', doc.id, dest.email),
+      from_email: mittente.fromEmail,
+      reply_to_email: mittente.replyToEmail,
+      oggetto: rendered.oggetto,
+      html_body: rendered.htmlBody,
+      text_body: rendered.textBody,
+    };
+  });
+
+  return { righe, saltateSenzaEmail };
+}
+
 function avviaWorkerInBackground(condominioId: string): boolean {
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -516,6 +672,20 @@ serve(async (req) => {
       secondaConvocazione: payload.seconda_convocazione ?? null,
       anteprima: payload.anteprima === true,
     });
+  } else if (payload.tipo_evento === 'ESTRATTO_CONTO_CONDOMINO') {
+    if (!isUuid(payload.unita_id)) {
+      throw new HttpError(400, 'unita_id obbligatorio per ESTRATTO_CONTO_CONDOMINO');
+    }
+    risultato = await preparaRigheEstrattoContoCondomino({
+      db,
+      condominioId: condominio.id,
+      condominioNome: condominio.nome,
+      amministratoreId,
+      mittente,
+      documentoId: uniqueIds[0]!,
+      unitaId: payload.unita_id,
+      esercizioId: isUuid(payload.esercizio_id) ? payload.esercizio_id : null,
+    });
   } else {
     risultato = await preparaRigheComunicazione({
       db,
@@ -555,7 +725,8 @@ serve(async (req) => {
         p_utente: callerUserId,
         p_condominio: condominio.id,
         p_tabella: payload.tipo_evento === 'BOLLETTINO_EMESSO' ? 'bollettini'
-          : payload.tipo_evento === 'CONVOCAZIONE_ASSEMBLEA' ? 'assemblee_testata' : 'bacheca_post',
+          : payload.tipo_evento === 'CONVOCAZIONE_ASSEMBLEA' ? 'assemblee_testata'
+          : payload.tipo_evento === 'ESTRATTO_CONTO_CONDOMINO' ? 'documenti_metadata' : 'bacheca_post',
         p_record: uniqueIds.length === 1 ? uniqueIds[0] : null,
         p_dettagli: { destinatari: accodate },
       })

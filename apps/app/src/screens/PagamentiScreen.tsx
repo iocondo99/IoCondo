@@ -7,6 +7,8 @@ import {
   colonnaDaOrdine,
   descrizioneProssima,
   filtriAttivi,
+  generaHtmlEstrattoContoCondomino,
+  nomeFileEstrattoContoCondomino,
   oggiIso,
   ordineDaColonna,
   paginaPagamenti,
@@ -19,13 +21,17 @@ import {
 } from '@iocondo/data';
 import {
   Badge,
+  Button,
   Card,
   FilterChips,
+  Modal,
+  ModalActions,
   NonAutorizzato,
   PageHeader,
   Pagination,
   ResponsiveDataView,
   SearchBar,
+  Select,
   StatCard,
   colors,
   formatDate,
@@ -33,12 +39,14 @@ import {
   space,
   textStyle,
   useBreakpoint,
+  useToast,
   type DataColumn,
   type SortState,
 } from '@iocondo/ui';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useProfilo } from '@/context/ProfiloContext';
 import { useBlocco } from '@/hooks/useBlocco';
+import { stampaDocumentoPdfHtml } from '@/lib/stampaPdf';
 import { services } from '@/services';
 
 const FILTRI_INIZIALI: FiltriPagamenti = { stato: 'da-pagare', ricerca: '' };
@@ -63,11 +71,91 @@ export function PagamentiScreen() {
 function PagamentiContenuto() {
   const { profilo, condominio } = useProfilo();
   const router = useRouter();
+  const toast = useToast();
 
   const utenteId = profilo!.id;
   const condominioId = condominio!.id;
   const chiave = `${utenteId}|${condominioId}`;
   const oggi = useMemo(() => oggiIso(), []);
+
+  const [pdfInCorso, setPdfInCorso] = useState(false);
+  const [sceltaUnitaPdf, setSceltaUnitaPdf] = useState<{
+    esercizioId: string;
+    unita: Array<{ id: string; etichetta: string; interno: string }>;
+    selezionataId: string;
+  } | null>(null);
+
+  const stampaPdfPersonale = useCallback(
+    async (esercizioId: string, unitaId: string) => {
+      setPdfInCorso(true);
+      try {
+        const dati = await services.contabilita.caricaDatiEstrattoContoCondominoPdf({
+          condominioId,
+          esercizioId,
+          unitaId,
+          soloPerUtenteId: utenteId,
+        });
+        const nomeFile = nomeFileEstrattoContoCondomino({
+          condominioNome: dati.condominio.nome,
+          anno: dati.esercizio.anno,
+          interno: dati.unita.interno,
+          nominativo: dati.titolare.nome,
+        });
+        const html = generaHtmlEstrattoContoCondomino(dati);
+        await stampaDocumentoPdfHtml({ html, nomeFile });
+      } catch (err) {
+        toast.show({
+          tone: 'error',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Impossibile generare il PDF personale.',
+        });
+      } finally {
+        setPdfInCorso(false);
+      }
+    },
+    [condominioId, toast, utenteId],
+  );
+
+  const handleEsportaEstrattoPdf = useCallback(async () => {
+    if (pdfInCorso) return;
+    setPdfInCorso(true);
+    try {
+      const [esercizi, unita] = await Promise.all([
+        services.spese.eserciziDelCondominio(condominioId),
+        services.contabilita.caricaUnitaResidentePerEstratto(utenteId, condominioId),
+      ]);
+      const esercizioId = esercizi[0]?.id;
+      if (!esercizioId) {
+        toast.show({
+          tone: 'warning',
+          message: 'Nessun esercizio contabile pubblicato per questo condominio.',
+        });
+        return;
+      }
+      if (unita.length === 0) {
+        toast.show({
+          tone: 'warning',
+          message: 'Nessuna unità immobiliare associata al tuo profilo.',
+        });
+        return;
+      }
+      if (unita.length === 1) {
+        setPdfInCorso(false);
+        await stampaPdfPersonale(esercizioId, unita[0]!.id);
+        return;
+      }
+      setSceltaUnitaPdf({ esercizioId, unita, selezionataId: unita[0]!.id });
+    } catch (err) {
+      toast.show({
+        tone: 'error',
+        message: err instanceof Error ? err.message : 'Errore nella preparazione del PDF.',
+      });
+    } finally {
+      setPdfInCorso(false);
+    }
+  }, [condominioId, pdfInCorso, stampaPdfPersonale, toast, utenteId]);
 
   const { blocco, ricarica } = useBlocco(() => services.pagamenti.listMie(utenteId, condominioId), chiave);
 
@@ -161,6 +249,12 @@ function PagamentiContenuto() {
       <PageHeader
         title="Pagamenti"
         subtitle={sottotitoloPagamenti(condominio?.nome)}
+        secondaryAction={{
+          label: 'Estratto conto PDF',
+          icon: 'file-text',
+          onPress: handleEsportaEstrattoPdf,
+          loading: pdfInCorso,
+        }}
         action={{ label: 'Aggiorna', icon: 'refresh-cw', onPress: ricarica, loading: caricamento }}
       />
 
@@ -252,6 +346,44 @@ function PagamentiContenuto() {
           }
         />
       </Card>
+
+      <Modal
+        visible={sceltaUnitaPdf !== null}
+        onClose={() => setSceltaUnitaPdf(null)}
+        title="Scegli unità per l'estratto conto"
+        description="Seleziona l'unità immobiliare di cui esportare il PDF personale."
+        maxWidth={480}
+        actions={
+          <ModalActions>
+            <Button variant="secondary" label="Annulla" onPress={() => setSceltaUnitaPdf(null)} />
+            <Button
+              variant="primary"
+              icon="file-text"
+              label="Genera PDF"
+              loading={pdfInCorso}
+              onPress={async () => {
+                const target = sceltaUnitaPdf;
+                setSceltaUnitaPdf(null);
+                if (target) await stampaPdfPersonale(target.esercizioId, target.selezionataId);
+              }}
+            />
+          </ModalActions>
+        }
+      >
+        <View style={styles.filtri}>
+          <Select
+            label="Unità immobiliare"
+            value={sceltaUnitaPdf?.selezionataId ?? ''}
+            options={(sceltaUnitaPdf?.unita ?? []).map((u) => ({
+              value: u.id,
+              label: u.etichetta,
+            }))}
+            onChange={(val) =>
+              setSceltaUnitaPdf((prev) => (prev ? { ...prev, selezionataId: val } : null))
+            }
+          />
+        </View>
+      </Modal>
     </View>
   );
 }

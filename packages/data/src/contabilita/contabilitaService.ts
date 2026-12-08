@@ -211,6 +211,26 @@ import {
   type ScelteRegolazioneConguaglio,
   type StatoRendiconto,
 } from './rendicontoLogic.ts';
+import {
+  filtraEstrattoContoPerUnita,
+  generaPdfBinarioEstrattoContoCondomino,
+  generaPdfBinarioRendicontoGenerale,
+  nomeFileEstrattoContoCondomino,
+  nomeFileRendicontoGenerale,
+  type BollettinoRataIndividualePdf,
+  type CategoriaSpesaPdfGruppo,
+  type CondominioPdfInfo,
+  type EsercizioPdfInfo,
+  type EstrattoContoCondominoPdfInput,
+  type QuotaMillesimaleUnitaPdf,
+  type RataPianoPdfVoce,
+  type RendicontoGeneralePdfInput,
+  type RigaTabelloneRipartoPdf,
+  type RipartoSpesaIndividualePdf,
+  type VoceRegistroCronologicoPdf,
+} from './contabilitaPdfLogic.ts';
+import { BUCKET_DOCUMENTI_CONDOMINIO } from '../documenti/documentiLogic.ts';
+import { isEmailValida } from '../email/codaEmailLogic.ts';
 
 export interface ChiudiEsercizioServiceInput {
   condominioId: string;
@@ -5666,6 +5686,1063 @@ export function createContabilitaService(
         sollecitoId: sollecito.id,
         notificaInviata,
       };
+    },
+
+    // =========================================================================
+    // 10. ESPORTAZIONE E CONSEGNA RISERVATA PDF CONTABILITÀ (GENERALE & SINGOLO)
+    // =========================================================================
+
+    /**
+     * Carica in sola lettura tutti i dati reali necessari per comporre il Fascicolo
+     * del Rendiconto Condominiale Generale (6 fogli A4 ex art. 1130-bis c.c.).
+     */
+    async caricaDatiRendicontoGeneralePdf(
+      condominioId: string,
+      esercizioId: string,
+    ): Promise<RendicontoGeneralePdfInput> {
+      const [condRes, esercizio] = await Promise.all([
+        db.from('condomini').select('*').eq('id', condominioId).single(),
+        caricaEsercizio(condominioId, esercizioId),
+      ]);
+      const condominioRow = unwrap(condRes);
+
+      const [
+        adminRes,
+        movimentiRaw,
+        vociCat,
+        pianoConti,
+        sottoconti,
+        fornitoriRes,
+        preventiviRes,
+        testateRes,
+        fondiRes,
+        conguagliRes,
+        palazziRes,
+        tabelleRes,
+      ] = await Promise.all([
+        condominioRow.admin_id
+          ? db.from('utenti').select('id, nome_cognome, email').eq('id', condominioRow.admin_id).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        db.from('movimenti_contabili').select('*').eq('condominio_id', condominioId).eq('esercizio_id', esercizioId),
+        db.from('voci_spesa_catalogo').select('id, codice, nome').eq('condominio_id', condominioId),
+        db.from('piano_dei_conti').select('id, codice, descrizione_macro').eq('condominio_id', condominioId),
+        db.from('sottoconti').select('id, piano_conto_id, descrizione_micro'),
+        db.from('fornitori').select('id, ragione_sociale').eq('condominio_id', condominioId),
+        db.from('preventivi').select('*').eq('condominio_id', condominioId).eq('esercizio_id', esercizioId),
+        db.from('rate_testata').select('*').eq('esercizio_id', esercizioId).order('data_scadenza', { ascending: true }),
+        db.from('fondi').select('*').eq('condominio_id', condominioId),
+        db.from('conguagli_unita').select('*').eq('condominio_id', condominioId).eq('esercizio_id', esercizioId),
+        db.from('palazzi').select('id, nome_identificativo').eq('condominio_id', condominioId),
+        db.from('tabelle_millesimali').select('*').eq('condominio_id', condominioId),
+      ]);
+
+      const movimenti = unwrap(movimentiRaw).filter(
+        (m) => (m.stato_spesa ?? 'REGISTRATA') === 'REGISTRATA' && !m.storno_di_id,
+      );
+      const palazzi = unwrap(palazziRes);
+      const palazzoIds = palazzi.map((p) => p.id);
+      const tabelle = unwrap(tabelleRes);
+      const testate = unwrap(testateRes);
+      const preventivi = unwrap(preventiviRes);
+
+      const [scaleRes, unitaRes, ripartiRes, dettagliRes, prevVociRes, quoteRes] = await Promise.all([
+        palazzoIds.length > 0
+          ? db.from('scale_colonne').select('id, nome').in('palazzo_id', palazzoIds)
+          : Promise.resolve({ data: [], error: null }),
+        palazzoIds.length > 0
+          ? db.from('unita_immobiliari').select('id, palazzo_id, scala_colonna_id, interno, piano').in('palazzo_id', palazzoIds).order('interno')
+          : Promise.resolve({ data: [], error: null }),
+        movimenti.length > 0
+          ? db.from('riparti_spese').select('*').eq('condominio_id', condominioId).in('movimento_id', movimenti.map((m) => m.id))
+          : Promise.resolve({ data: [], error: null }),
+        testate.length > 0
+          ? db.from('rate_dettaglio').select('*').in('rata_testata_id', testate.map((t) => t.id))
+          : Promise.resolve({ data: [], error: null }),
+        preventivi.length > 0
+          ? db.from('preventivi_voci').select('*').in('preventivo_id', preventivi.map((p) => p.id))
+          : Promise.resolve({ data: [], error: null }),
+        tabelle.length > 0
+          ? db.from('quote_millesimali').select('*').in('tabella_id', tabelle.map((t) => t.id))
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+
+      const unitaList = unwrap(unitaRes);
+      const unitaIds = unitaList.map((u) => u.id);
+      const oggi = new Date().toISOString().slice(0, 10);
+      const anagrafiche =
+        unitaIds.length > 0
+          ? unwrap(
+              await db
+                .from('anagrafiche_unita')
+                .select('unita_id, utente_id, soggetto_id, is_referente_bollettino, data_fine')
+                .in('unita_id', unitaIds)
+                .or(`data_fine.is.null,data_fine.gte.${oggi}`),
+            )
+          : [];
+
+      const utenteIds = [...new Set(anagrafiche.map((a) => a.utente_id).filter(Boolean))];
+      const utentiList =
+        utenteIds.length > 0
+          ? unwrap(await db.from('utenti').select('id, nome_cognome, email').in('id', utenteIds))
+          : [];
+      const mappaUtenti = new Map(utentiList.map((u) => [u.id, u]));
+
+      const mappaPalazzi = new Map(palazzi.map((p) => [p.id, p.nome_identificativo]));
+      const mappaScale = new Map(unwrap(scaleRes).map((s) => [s.id, s.nome]));
+      const mappaVociCat = new Map(unwrap(vociCat).map((v) => [v.id, v]));
+      const mappaPianoConti = new Map(unwrap(pianoConti).map((p) => [p.id, p]));
+      const mappaSottoconti = new Map(unwrap(sottoconti).map((s) => [s.id, s]));
+      const mappaFornitori = new Map(unwrap(fornitoriRes).map((f) => [f.id, f.ragione_sociale]));
+      const mappaTabelle = new Map(tabelle.map((t) => [t.id, t]));
+
+      // Categoria descrittiva di un movimento
+      const risolviCategoria = (
+        voceId?: string | null,
+        sottocontoId?: string | null,
+        tag?: string | null,
+      ): { codice: string; nome: string } => {
+        if (voceId && mappaVociCat.has(voceId)) {
+          const v = mappaVociCat.get(voceId)!;
+          return { codice: v.codice, nome: v.nome };
+        }
+        if (sottocontoId && mappaSottoconti.has(sottocontoId)) {
+          const sc = mappaSottoconti.get(sottocontoId)!;
+          const macro = mappaPianoConti.get(sc.piano_conto_id);
+          return {
+            codice: macro?.codice ?? 'GEN',
+            nome: macro ? `${macro.descrizione_macro} — ${sc.descrizione_micro}` : sc.descrizione_micro,
+          };
+        }
+        return tag === 'STRAORDINARIA'
+          ? { codice: 'STRA', nome: 'Spese Straordinarie' }
+          : { codice: 'ORD', nome: 'Spese Ordinarie Generali' };
+      };
+
+      const movimentiOrdinati = ordinaRegistroCronologico(movimenti, 'asc');
+      const dettagliRate = unwrap(dettagliRes);
+      const riparti = unwrap(ripartiRes);
+      const fondi = unwrap(fondiRes).filter((f) => !f.esercizio_id || f.esercizio_id === esercizioId);
+
+      // Calcolo / recupero Riepilogo Finanziario
+      const incassiRateCent = dettagliRate.reduce(
+        (acc, d) => acc + (d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100)),
+        0,
+      );
+      const creditiCondomini = dettagliRate
+        .map((d) => {
+          const dov = d.importo_dovuto_centesimi ?? Math.round(Number(d.importo_dovuto ?? 0) * 100);
+          const pag = d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100);
+          return dov > pag ? { unitaId: d.unita_id, soggettoId: d.soggetto_id ?? null, importoCent: dov - pag } : null;
+        })
+        .filter((x): x is { unitaId: string; soggettoId: string | null; importoCent: number } => x !== null);
+
+      const movRiepilogo: Array<{ importoCent: number; segno: '+' | '-'; mezzo: 'CONTO' | 'CASSA' }> =
+        movimentiOrdinati.map((m) => ({
+          importoCent: centesimiMovimento(m),
+          segno: m.segno,
+          mezzo: m.eccezione_conto_corrente ? 'CASSA' : 'CONTO',
+        }));
+      if (incassiRateCent > 0) {
+        movRiepilogo.push({ importoCent: incassiRateCent, segno: '+', mezzo: 'CONTO' });
+      }
+
+      const riepilogoFinanziario =
+        (esercizio.riepilogo_finanziario_json as unknown as RiepilogoFinanziario | null) ??
+        costruisciRiepilogoFinanziarioLogic({
+          saldoInizialeContoCent: esercizio.saldo_iniziale_conto_centesimi ?? 0,
+          saldoInizialeCassaCent: esercizio.saldo_iniziale_cassa_centesimi ?? 0,
+          movimenti: movRiepilogo,
+          creditiVersoCondomini: creditiCondomini,
+          debitiVersoFornitori: movimentiOrdinati
+            .filter((m) => m.segno === '-' && m.fornitore_id && m.data_scadenza_fattura && m.data_scadenza_fattura > esercizio.data_fine)
+            .map((m) => ({ fornitoreId: m.fornitore_id, importoCent: centesimiMovimento(m) })),
+          fondi: fondi.filter((f) => f.stato !== 'CHIUSO').map((f) => ({
+            id: f.id,
+            nome: f.nome,
+            tipo: f.tipo,
+            saldoCent: f.saldo_attuale_centesimi,
+          })),
+        });
+
+      // Spese per categoria + confronto con preventivo approvato (o piu' recente)
+      const prevScelto =
+        preventivi.find((p) => p.stato === 'APPROVATO') ??
+        preventivi.find((p) => p.stato === 'BOZZA') ??
+        preventivi[0] ??
+        null;
+      const vociPrev = prevScelto
+        ? unwrap(prevVociRes).filter((v) => v.preventivo_id === prevScelto.id)
+        : [];
+
+      const gruppiCat = new Map<string, CategoriaSpesaPdfGruppo>();
+      for (const vp of vociPrev) {
+        const cat = risolviCategoria(vp.voce_spesa_id, vp.sottoconto_id, 'ORDINARIA');
+        const key = `${cat.codice}|${cat.nome}`;
+        const g = gruppiCat.get(key) ?? {
+          codice: cat.codice,
+          categoriaNome: cat.nome,
+          tabellaNome: vp.tabella_millesimale_id ? (mappaTabelle.get(vp.tabella_millesimale_id)?.nome ?? null) : null,
+          importoPreventivoCent: 0,
+          importoConsuntivoCent: 0,
+          movimenti: [],
+        };
+        g.importoPreventivoCent += vp.importo_previsto_centesimi;
+        gruppiCat.set(key, g);
+      }
+
+      for (const m of movimentiOrdinati) {
+        if (m.segno !== '-') continue;
+        const cat = risolviCategoria(m.voce_spesa_id, m.sottoconto_id, m.tag_spesa);
+        const key = `${cat.codice}|${cat.nome}`;
+        const tabNome = m.tabella_millesimale_id ? (mappaTabelle.get(m.tabella_millesimale_id)?.nome ?? null) : null;
+        const g = gruppiCat.get(key) ?? {
+          codice: cat.codice,
+          categoriaNome: cat.nome,
+          tabellaNome: tabNome,
+          importoPreventivoCent: 0,
+          importoConsuntivoCent: 0,
+          movimenti: [],
+        };
+        const imp = centesimiMovimento(m);
+        g.importoConsuntivoCent += imp;
+        g.movimenti.push({
+          id: m.id,
+          numeroProgressivo: m.numero_progressivo ?? null,
+          data: m.data,
+          descrizione: m.descrizione || 'Spesa condominiale',
+          fornitoreNome: m.fornitore_id ? (mappaFornitori.get(m.fornitore_id) ?? null) : null,
+          tabellaNome: tabNome,
+          tagSpesa: m.tag_spesa === 'STRAORDINARIA' ? 'STRAORDINARIA' : 'ORDINARIA',
+          importoCent: imp,
+          numeroFattura: m.numero_fattura ?? null,
+        });
+        gruppiCat.set(key, g);
+      }
+
+      // Registro cronologico con saldo progressivo
+      let saldoProgr =
+        (esercizio.saldo_iniziale_conto_centesimi ?? 0) + (esercizio.saldo_iniziale_cassa_centesimi ?? 0);
+      const registroCronologico: VoceRegistroCronologicoPdf[] = movimentiOrdinati.map((m) => {
+        const imp = centesimiMovimento(m);
+        saldoProgr += m.segno === '+' ? imp : -imp;
+        const cat = risolviCategoria(m.voce_spesa_id, m.sottoconto_id, m.tag_spesa);
+        return {
+          numeroProgressivo: m.numero_progressivo ?? null,
+          data: m.data,
+          descrizione: m.descrizione || (m.segno === '+' ? 'Entrata' : 'Spesa'),
+          categoria: cat.nome,
+          mezzo: m.eccezione_conto_corrente ? 'CASSA' : 'CONTO',
+          segno: m.segno,
+          importoCent: imp,
+          saldoProgressivoCent: saldoProgr,
+          allegatoPresente: Boolean(m.doc_allegato_id),
+        };
+      });
+
+      // Tabellone riparto per unita'
+      const tabellaGenerale =
+        tabelle.find((t) => (t.tipo ?? 'PROPRIETA') === 'PROPRIETA' && !t.valida_a) ?? tabelle[0] ?? null;
+      const quoteAll = unwrap(quoteRes);
+      const mappaMovimenti = new Map(movimentiOrdinati.map((m) => [m.id, m]));
+      const conguagliSalvati = unwrap(conguagliRes);
+
+      const tabelloneRiparto: RigaTabelloneRipartoPdf[] = unitaList.map((u) => {
+        const pal = mappaPalazzi.get(u.palazzo_id) ?? '';
+        const sca = u.scala_colonna_id ? (mappaScale.get(u.scala_colonna_id) ?? '') : '';
+        const unitaLabel = [pal, sca ? `Scala ${sca}` : '', `Int. ${u.interno}`].filter(Boolean).join(' · ');
+
+        const anagUnita = anagrafiche.filter((a) => a.unita_id === u.id);
+        const refAnag = anagUnita.find((a) => a.is_referente_bollettino) ?? anagUnita[0];
+        const titolareNome = refAnag?.utente_id
+          ? (mappaUtenti.get(refAnag.utente_id)?.nome_cognome ?? 'Condòmino')
+          : 'Non assegnato';
+
+        const qGen = tabellaGenerale
+          ? quoteAll.find((q) => q.tabella_id === tabellaGenerale.id && q.unita_id === u.id)
+          : undefined;
+        const millesimiGenerali = qGen
+          ? typeof qGen.valore_millesimi_int === 'number' && qGen.valore_millesimi_int > 0
+            ? qGen.valore_millesimi_int / 1000
+            : Number(qGen.valore_millesimale)
+          : 0;
+
+        let quotaOrd = 0;
+        let quotaStra = 0;
+        for (const rp of riparti.filter((r) => r.unita_id === u.id)) {
+          const mov = mappaMovimenti.get(rp.movimento_id);
+          if (mov?.tag_spesa === 'STRAORDINARIA') quotaStra += rp.importo_quota_centesimi;
+          else quotaOrd += rp.importo_quota_centesimi;
+        }
+
+        const congUnita = conguagliSalvati.filter((c) => c.unita_id === u.id);
+        const totConsSalvato = congUnita.reduce((s, c) => s + c.quota_consuntivo_centesimi, 0);
+        const totVersSalvato = congUnita.reduce((s, c) => s + c.rate_versate_centesimi, 0);
+        const totVersDettagli = dettagliRate
+          .filter((d) => d.unita_id === u.id)
+          .reduce((s, d) => s + (d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100)), 0);
+
+        const totaleConsuntivoCent = congUnita.length > 0 ? totConsSalvato : quotaOrd + quotaStra;
+        const rateVersateCent = congUnita.length > 0 ? totVersSalvato : totVersDettagli;
+        const saldoConguaglioCent = totaleConsuntivoCent - rateVersateCent;
+
+        return {
+          unitaId: u.id,
+          unitaLabel,
+          titolareNome,
+          millesimiGenerali,
+          quotaOrdinariaCent: quotaOrd,
+          quotaStraordinariaCent: quotaStra,
+          totaleConsuntivoCent,
+          rateVersateCent,
+          saldoConguaglioCent,
+          statoRegolazione: congUnita[0]?.modalita_regolazione ?? null,
+        };
+      });
+
+      // Piano rateale
+      const pianoRate: RataPianoPdfVoce[] = testate.map((t) => {
+        const dets = dettagliRate.filter((d) => d.rata_testata_id === t.id);
+        const emesso = dets.reduce(
+          (s, d) => s + (d.importo_dovuto_centesimi ?? Math.round(Number(d.importo_dovuto ?? 0) * 100)),
+          0,
+        );
+        const incassato = dets.reduce(
+          (s, d) => s + (d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100)),
+          0,
+        );
+        return {
+          numeroRata: t.numero_rata ?? null,
+          descrizione: t.descrizione,
+          dataScadenza: t.data_scadenza,
+          pubblicata: t.pubblicata,
+          totaleEmessoCent: emesso,
+          totaleIncassatoCent: incassato,
+          residuoCent: Math.max(0, emesso - incassato),
+        };
+      });
+
+      // Sintesi morosita scadute
+      const morositaAnalisi = await this.analizzaMorositaCondominio({ condominioId, esercizioId });
+      const posizioniScadute = morositaAnalisi.perSoggetto.filter((p) => p.totaleEsigibileCent > 0);
+      const totaleScadutoCent = posizioniScadute.reduce((s, p) => s + p.totaleEsigibileCent, 0);
+      const posizioniOltre180gg = posizioniScadute.filter((p) => p.anzianitaMassimaGiorni >= 180).length;
+
+      const adminUtente = adminRes.data;
+      const condominioInfo: CondominioPdfInfo = {
+        id: condominioRow.id,
+        nome: condominioRow.nome,
+        codiceFiscale: condominioRow.codice_fiscale,
+        indirizzo: condominioRow.indirizzo,
+        citta: condominioRow.citta,
+        cap: condominioRow.cap,
+        provincia: condominioRow.provincia,
+        iban: condominioRow.iban_principale,
+        amministratoreNome: adminUtente?.nome_cognome ?? null,
+        amministratoreEmail: adminUtente?.email ?? null,
+      };
+
+      const esercizioInfo: EsercizioPdfInfo = {
+        id: esercizio.id,
+        anno: esercizio.anno,
+        dataInizio: esercizio.data_inizio,
+        dataFine: esercizio.data_fine,
+        stato: esercizio.stato,
+        statoModello: esercizio.stato_modello ?? null,
+        statoRendiconto: esercizio.stato_rendiconto ?? null,
+        notaSintetica: esercizio.nota_sintetica_esplicativa ?? null,
+        registroCompleto: Boolean(esercizio.registro_contabilita_completo),
+        deliberaApprovazione: esercizio.delibera_approvazione ?? null,
+        dataApprovazione: esercizio.data_approvazione_rendiconto ?? null,
+      };
+
+      return {
+        condominio: condominioInfo,
+        esercizio: esercizioInfo,
+        riepilogoFinanziario,
+        fondi: fondi.map((f) => ({
+          id: f.id,
+          nome: f.nome,
+          tipo: f.tipo,
+          stato: f.stato,
+          saldoAttualeCent: f.saldo_attuale_centesimi,
+          obiettivoCent: f.importo_obiettivo_centesimi,
+          deliberaCostituzione: f.delibera_costituzione,
+        })),
+        spesePerCategoria: [...gruppiCat.values()],
+        tabelloneRiparto,
+        registroCronologico,
+        pianoRate,
+        sintesiMorosita: {
+          numeroPosizioniScadute: posizioniScadute.length,
+          totaleScadutoCent,
+          posizioniOltre180gg,
+        },
+        dataGenerazione: new Date(),
+      };
+    },
+
+    /**
+     * Carica le unità immobiliari associate al condòmino corrente nel condominio scelto.
+     */
+    async caricaUnitaResidentePerEstratto(
+      userId: string,
+      condominioId: string,
+    ): Promise<Array<{ id: string; etichetta: string; interno: string }>> {
+      if (!userId || !condominioId) return [];
+      const oggi = new Date().toISOString().slice(0, 10);
+      const [anag, ruoli, palazzi] = await Promise.all([
+        db
+          .from('anagrafiche_unita')
+          .select('unita_id')
+          .eq('utente_id', userId)
+          .or(`data_fine.is.null,data_fine.gte.${oggi}`),
+        db
+          .from('utente_entita_ruolo')
+          .select('unita_id')
+          .eq('utente_id', userId)
+          .not('unita_id', 'is', null),
+        db.from('palazzi').select('id, nome_identificativo').eq('condominio_id', condominioId),
+      ]);
+
+      const candidateIds = new Set<string>();
+      for (const a of unwrap(anag)) if (a.unita_id) candidateIds.add(a.unita_id);
+      for (const r of unwrap(ruoli)) if (r.unita_id) candidateIds.add(r.unita_id);
+
+      const palazziList = unwrap(palazzi);
+      const palazzoIds = palazziList.map((p) => p.id);
+      if (candidateIds.size === 0 || palazzoIds.length === 0) return [];
+
+      const unita = unwrap(
+        await db
+          .from('unita_immobiliari')
+          .select('id, palazzo_id, scala_colonna_id, interno')
+          .in('id', [...candidateIds])
+          .in('palazzo_id', palazzoIds)
+          .order('interno'),
+      );
+      const mappaPal = new Map(palazziList.map((p) => [p.id, p.nome_identificativo]));
+
+      return unita.map((u) => {
+        const pal = mappaPal.get(u.palazzo_id);
+        return {
+          id: u.id,
+          interno: u.interno,
+          etichetta: pal ? `${pal} · Int. ${u.interno}` : `Int. ${u.interno}`,
+        };
+      });
+    },
+
+    /**
+     * Carica in sola lettura i dati strettamente personali di una singola unità
+     * per generare l'Estratto Conto Individuale del Condòmino (3 fogli A4).
+     * Se `soloPerUtenteId` è valorizzato (vista Condòmino), verifica che l'unità
+     * appartenga effettivamente a quell'utente.
+     */
+    async caricaDatiEstrattoContoCondominoPdf(params: {
+      condominioId: string;
+      esercizioId: string;
+      unitaId: string;
+      soloPerUtenteId?: string | null;
+      notaAmministratore?: string | null;
+    }): Promise<EstrattoContoCondominoPdfInput> {
+      const { condominioId, esercizioId, unitaId, soloPerUtenteId, notaAmministratore } = params;
+      if (!unitaId) {
+        throw new Error('Seleziona un’unità immobiliare valida.');
+      }
+
+      if (soloPerUtenteId) {
+        const mieUnita = await this.caricaUnitaResidentePerEstratto(soloPerUtenteId, condominioId);
+        if (!mieUnita.some((u) => u.id === unitaId)) {
+          throw new Error('Non hai accesso all’estratto conto di questa unità immobiliare.');
+        }
+      }
+
+      const [condRes, esercizio, unitaRes] = await Promise.all([
+        db.from('condomini').select('*').eq('id', condominioId).single(),
+        caricaEsercizio(condominioId, esercizioId),
+        db
+          .from('unita_immobiliari')
+          .select('id, palazzo_id, scala_colonna_id, interno, piano')
+          .eq('id', unitaId)
+          .single(),
+      ]);
+      const condominioRow = unwrap(condRes);
+      const unitaRow = unwrap(unitaRes);
+
+      const palazzoRow = unwrap(
+        await db
+          .from('palazzi')
+          .select('id, condominio_id, nome_identificativo')
+          .eq('id', unitaRow.palazzo_id)
+          .single(),
+      );
+      if (palazzoRow.condominio_id !== condominioId) {
+        throw new Error('L’unità selezionata non appartiene al condominio attivo.');
+      }
+
+      const oggi = new Date().toISOString().slice(0, 10);
+      const [
+        adminRes,
+        scalaRes,
+        anagRes,
+        ruoliUnitaRes,
+        quoteUnitaRes,
+        tabelleRes,
+        ripartiUnitaRes,
+        conguagliUnitaRes,
+        testateRes,
+        bollettiniRigheRes,
+        vociCatRes,
+        pianoContiRes,
+        sottocontiRes,
+      ] = await Promise.all([
+        condominioRow.admin_id
+          ? db.from('utenti').select('id, nome_cognome, email').eq('id', condominioRow.admin_id).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        unitaRow.scala_colonna_id
+          ? db.from('scale_colonne').select('id, nome').eq('id', unitaRow.scala_colonna_id).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        db
+          .from('anagrafiche_unita')
+          .select('*')
+          .eq('unita_id', unitaId)
+          .or(`data_fine.is.null,data_fine.gte.${oggi}`),
+        db.from('utente_entita_ruolo').select('utente_id').eq('unita_id', unitaId),
+        db.from('quote_millesimali').select('*').eq('unita_id', unitaId),
+        db.from('tabelle_millesimali').select('*').eq('condominio_id', condominioId),
+        db.from('riparti_spese').select('*').eq('condominio_id', condominioId).eq('unita_id', unitaId),
+        db
+          .from('conguagli_unita')
+          .select('*')
+          .eq('condominio_id', condominioId)
+          .eq('esercizio_id', esercizioId)
+          .eq('unita_id', unitaId),
+        db
+          .from('rate_testata')
+          .select('*')
+          .eq('esercizio_id', esercizioId)
+          .order('data_scadenza', { ascending: true }),
+        db.from('bollettini_righe').select('*').eq('condominio_id', condominioId).eq('unita_id', unitaId),
+        db.from('voci_spesa_catalogo').select('id, codice, nome').eq('condominio_id', condominioId),
+        db.from('piano_dei_conti').select('id, codice, descrizione_macro').eq('condominio_id', condominioId),
+        db.from('sottoconti').select('id, piano_conto_id, descrizione_micro'),
+      ]);
+
+      // Risoluzione titolare effettivo dell'unita'
+      const anagList = unwrap(anagRes);
+      const ruoliList = unwrap(ruoliUnitaRes);
+      const refAnag = anagList.find((a) => a.is_referente_bollettino) ?? anagList[0] ?? null;
+      const targetUtenteId = soloPerUtenteId ?? refAnag?.utente_id ?? ruoliList[0]?.utente_id ?? null;
+
+      let nomeTitolare = `Condòmino Int. ${unitaRow.interno}`;
+      let emailTitolare: string | null = null;
+      if (targetUtenteId) {
+        const { data: uRow } = await db
+          .from('utenti')
+          .select('nome_cognome, email')
+          .eq('id', targetUtenteId)
+          .maybeSingle();
+        if (uRow?.nome_cognome) nomeTitolare = uRow.nome_cognome;
+        if (uRow?.email) emailTitolare = uRow.email;
+      }
+
+      // Quote millesimali dell'unita'
+      const tabelle = unwrap(tabelleRes);
+      const mappaTab = new Map(tabelle.map((t) => [t.id, t]));
+      const quoteMillesimali: QuotaMillesimaleUnitaPdf[] = unwrap(quoteUnitaRes)
+        .filter((q) => mappaTab.has(q.tabella_id))
+        .map((q) => {
+          const tab = mappaTab.get(q.tabella_id)!;
+          const mill =
+            typeof q.valore_millesimi_int === 'number' && q.valore_millesimi_int > 0
+              ? q.valore_millesimi_int / 1000
+              : Number(q.valore_millesimale);
+          return {
+            tabellaNome: tab.nome,
+            tipoTabella: tab.tipo ?? 'PROPRIETA',
+            millesimi: mill,
+          };
+        });
+
+      // Riparti spese dell'esercizio per questa unita'
+      const ripartiUnita = unwrap(ripartiUnitaRes);
+      const movIds = [...new Set(ripartiUnita.map((r) => r.movimento_id))];
+      const movimentiUnita =
+        movIds.length > 0
+          ? unwrap(
+              await db
+                .from('movimenti_contabili')
+                .select('*')
+                .eq('condominio_id', condominioId)
+                .eq('esercizio_id', esercizioId)
+                .in('id', movIds),
+            ).filter((m) => m.segno === '-' && (m.stato_spesa ?? 'REGISTRATA') === 'REGISTRATA' && !m.storno_di_id)
+          : [];
+      const mappaMov = new Map(movimentiUnita.map((m) => [m.id, m]));
+      const mappaVociCat = new Map(unwrap(vociCatRes).map((v) => [v.id, v]));
+      const mappaPiano = new Map(unwrap(pianoContiRes).map((p) => [p.id, p]));
+      const mappaSotto = new Map(unwrap(sottocontiRes).map((s) => [s.id, s]));
+
+      const ripartiSpese: RipartoSpesaIndividualePdf[] = ripartiUnita
+        .filter((rp) => mappaMov.has(rp.movimento_id))
+        .map((rp) => {
+          const m = mappaMov.get(rp.movimento_id)!;
+          let categoria = m.tag_spesa === 'STRAORDINARIA' ? 'Spese Straordinarie' : 'Spese Ordinarie';
+          if (m.voce_spesa_id && mappaVociCat.has(m.voce_spesa_id)) {
+            categoria = mappaVociCat.get(m.voce_spesa_id)!.nome;
+          } else if (m.sottoconto_id && mappaSotto.has(m.sottoconto_id)) {
+            const sc = mappaSotto.get(m.sottoconto_id)!;
+            const macro = mappaPiano.get(sc.piano_conto_id);
+            categoria = macro ? `${macro.descrizione_macro} — ${sc.descrizione_micro}` : sc.descrizione_micro;
+          }
+          const tabNome = rp.tabella_millesimale_id
+            ? (mappaTab.get(rp.tabella_millesimale_id)?.nome ?? 'Tabella generale')
+            : 'Tabella generale';
+          const tagSpesa: 'ORDINARIA' | 'STRAORDINARIA' =
+            m.tag_spesa === 'STRAORDINARIA' ? 'STRAORDINARIA' : 'ORDINARIA';
+          return {
+            movimentoId: rp.movimento_id,
+            unitaId,
+            utenteId: rp.utente_id,
+            data: m.data,
+            categoria,
+            descrizione: m.descrizione || 'Spesa condominiale',
+            tagSpesa,
+            tabellaNome: tabNome,
+            totaleSpesaCondominioCent: centesimiMovimento(m),
+            valoreMillesimale: Number(rp.valore_unitario ?? 0),
+            sommaMillesimiPartecipanti: Number(rp.somma_valori_partecipanti ?? 1000),
+            quotaPersonaleCent: rp.importo_quota_centesimi,
+          };
+        })
+        .sort((a, b) => a.data.localeCompare(b.data));
+
+      // Rate e bollettini strettamente personali di questa unita'
+      const testate = unwrap(testateRes).filter((t) => !soloPerUtenteId || t.pubblicata);
+      const mappaTestate = new Map(testate.map((t) => [t.id, t]));
+      const rateDettaglio =
+        testate.length > 0
+          ? unwrap(
+              await db
+                .from('rate_dettaglio')
+                .select('*')
+                .eq('unita_id', unitaId)
+                .in('rata_testata_id', testate.map((t) => t.id)),
+            )
+          : [];
+
+      const bollettiniRighe = unwrap(bollettiniRigheRes);
+      const bollIds = [...new Set(bollettiniRighe.map((b) => b.bollettino_id))];
+      const bollettiniTestata =
+        bollIds.length > 0
+          ? unwrap(
+              await db
+                .from('bollettini')
+                .select('*')
+                .eq('condominio_id', condominioId)
+                .eq('esercizio_id', esercizioId)
+                .in('id', bollIds),
+            ).filter((b) => b.stato !== 'BOZZA' && b.stato !== 'ANNULLATO' && b.stato !== 'RETTIFICATO')
+          : [];
+
+      const bollettiniERate: BollettinoRataIndividualePdf[] = [];
+
+      for (const b of bollettiniTestata) {
+        const righeUnita = bollettiniRighe.filter((rb) => rb.bollettino_id === b.id && rb.unita_id === unitaId);
+        const dovuto = righeUnita.reduce((s, rb) => s + rb.importo_centesimi, 0);
+        // Se il bollettino riguarda solo questa unita', usa il pagato esatto del bollettino; altrimenti proporzionale
+        const pagato =
+          b.totale_centesimi > 0 && dovuto === b.totale_centesimi
+            ? b.importo_pagato_centesimi
+            : Math.min(dovuto, b.importo_pagato_centesimi);
+        bollettiniERate.push({
+          id: b.id,
+          unitaId,
+          tipo: 'BOLLETTINO',
+          descrizione: `Bollettino n. ${b.numero_progressivo}/${b.anno}${b.causale_versamento ? ` — ${b.causale_versamento}` : ''}`,
+          dataScadenza: b.data_scadenza,
+          dataPagamento: null,
+          importoDovutoCent: dovuto,
+          importoVersatoCent: pagato,
+          residuoCent: Math.max(0, dovuto - pagato),
+          stato: b.stato,
+        });
+      }
+
+      if (bollettiniERate.length === 0) {
+        for (const rd of rateDettaglio) {
+          const testata = mappaTestate.get(rd.rata_testata_id);
+          if (!testata) continue;
+          const dovuto = rd.importo_dovuto_centesimi ?? Math.round(Number(rd.importo_dovuto ?? 0) * 100);
+          const pagato = rd.importo_pagato_centesimi ?? Math.round(Number(rd.importo_pagato ?? 0) * 100);
+          bollettiniERate.push({
+            id: rd.id,
+            unitaId,
+            tipo: 'RATA',
+            descrizione: testata.descrizione,
+            dataScadenza: testata.data_scadenza,
+            dataPagamento: rd.data_pagamento ?? null,
+            importoDovutoCent: dovuto,
+            importoVersatoCent: pagato,
+            residuoCent: Math.max(0, dovuto - pagato),
+            stato: rd.stato_rata_modello ?? rd.stato,
+          });
+        }
+      }
+
+      // Conguaglio dell'unita'
+      const conguagliUnita = unwrap(conguagliUnitaRes);
+      const quotaConsSalvata = conguagliUnita.reduce((s, c) => s + c.quota_consuntivo_centesimi, 0);
+      const rateVersateSalvate = conguagliUnita.reduce((s, c) => s + c.rate_versate_centesimi, 0);
+      const totRipartiCalc = ripartiSpese.reduce((s, r) => s + r.quotaPersonaleCent, 0);
+      const totRateVersateCalc = rateDettaglio.reduce(
+        (s, d) => s + (d.importo_pagato_centesimi ?? Math.round(Number(d.importo_pagato ?? 0) * 100)),
+        0,
+      );
+
+      const quotaConsuntivoCent = conguagliUnita.length > 0 ? quotaConsSalvata : totRipartiCalc;
+      const rateVersateCent = conguagliUnita.length > 0 ? rateVersateSalvate : totRateVersateCalc;
+      const saldoConguaglioCent = quotaConsuntivoCent - rateVersateCent;
+
+      const scalaNome = scalaRes.data?.nome ?? null;
+      const etichettaUnita = [
+        palazzoRow.nome_identificativo,
+        scalaNome ? `Scala ${scalaNome}` : null,
+        `Int. ${unitaRow.interno}`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const risultato: EstrattoContoCondominoPdfInput = {
+        condominio: {
+          id: condominioRow.id,
+          nome: condominioRow.nome,
+          codiceFiscale: condominioRow.codice_fiscale,
+          indirizzo: condominioRow.indirizzo,
+          citta: condominioRow.citta,
+          cap: condominioRow.cap,
+          provincia: condominioRow.provincia,
+          iban: condominioRow.iban_principale,
+          amministratoreNome: adminRes.data?.nome_cognome ?? null,
+          amministratoreEmail: adminRes.data?.email ?? null,
+        },
+        esercizio: {
+          id: esercizio.id,
+          anno: esercizio.anno,
+          dataInizio: esercizio.data_inizio,
+          dataFine: esercizio.data_fine,
+          stato: esercizio.stato,
+          statoModello: esercizio.stato_modello ?? null,
+          statoRendiconto: esercizio.stato_rendiconto ?? null,
+          notaSintetica: esercizio.nota_sintetica_esplicativa ?? null,
+          registroCompleto: Boolean(esercizio.registro_contabilita_completo),
+          deliberaApprovazione: esercizio.delibera_approvazione ?? null,
+          dataApprovazione: esercizio.data_approvazione_rendiconto ?? null,
+        },
+        unita: {
+          id: unitaId,
+          palazzoNome: palazzoRow.nome_identificativo,
+          scalaNome,
+          interno: unitaRow.interno,
+          piano: unitaRow.piano,
+          etichetta: etichettaUnita,
+        },
+        titolare: {
+          utenteId: targetUtenteId,
+          soggettoId: refAnag?.soggetto_id ?? null,
+          nome: nomeTitolare,
+          email: emailTitolare,
+          periodoDa: conguagliUnita[0]?.periodo_da ?? esercizio.data_inizio,
+          periodoA: conguagliUnita[0]?.periodo_a ?? esercizio.data_fine,
+        },
+        quoteMillesimali,
+        conguaglio: {
+          quotaConsuntivoCent,
+          rateVersateCent,
+          saldoConguaglioCent,
+          modalitaRegolazione: conguagliUnita[0]?.modalita_regolazione ?? 'DA_REGOLARE',
+        },
+        ripartiSpese,
+        bollettiniERate,
+        notaAmministratore: notaAmministratore ?? null,
+        dataGenerazione: new Date(),
+      };
+
+      return filtraEstrattoContoPerUnita(risultato);
+    },
+
+    /**
+     * Genera e archivia il PDF Generale del Rendiconto nella cartella "Rendiconti e Estratti Conto"
+     * con visibilità condominiale (`unita_id = null`).
+     */
+    async pubblicaRendicontoGeneralePdfInDocumenti(params: {
+      condominioId: string;
+      esercizioId: string;
+    }): Promise<{ ok: boolean; documentoId?: string; nomeFile?: string; errore?: string }> {
+      try {
+        const dati = await this.caricaDatiRendicontoGeneralePdf(params.condominioId, params.esercizioId);
+        const bytes = generaPdfBinarioRendicontoGenerale(dati);
+        const nomeFile = nomeFileRendicontoGenerale({
+          condominioNome: dati.condominio.nome,
+          anno: dati.esercizio.anno,
+        });
+
+        const { data: cartelle } = await db
+          .from('cartelle_documenti')
+          .select('id, nome_cartella')
+          .eq('condominio_id', params.condominioId);
+        const esistente = (cartelle ?? []).find(
+          (c) => c.nome_cartella.trim().toLowerCase() === 'rendiconti e estratti conto',
+        );
+        let cartellaId = esistente?.id;
+        if (!cartellaId) {
+          const nuova = unwrap(
+            await db
+              .from('cartelle_documenti')
+              .insert({
+                condominio_id: params.condominioId,
+                nome_cartella: 'Rendiconti e Estratti Conto',
+              })
+              .select('id')
+              .single(),
+          );
+          cartellaId = nuova.id;
+        }
+
+        const storagePath = `${params.condominioId}/${cartellaId}/${Date.now()}_${nomeFile}`;
+        const payloadUpload =
+          typeof Blob !== 'undefined' ? new Blob([bytes as BlobPart], { type: 'application/pdf' }) : bytes;
+        const { error: uploadError } = await db.storage
+          .from(BUCKET_DOCUMENTI_CONDOMINIO)
+          .upload(storagePath, payloadUpload as any, {
+            contentType: 'application/pdf',
+            upsert: false,
+          });
+        if (uploadError) {
+          return { ok: false, errore: uploadError.message };
+        }
+
+        const documentoId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now()}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`;
+
+        const { error: insertError } = await db.from('documenti_metadata').insert({
+          id: documentoId,
+          cartella_id: cartellaId,
+          unita_id: null,
+          url_storage: storagePath,
+          nome_file: nomeFile,
+          tipo_mime: 'application/pdf',
+        });
+        if (insertError) {
+          return { ok: false, errore: insertError.message };
+        }
+
+        return { ok: true, documentoId, nomeFile };
+      } catch (err) {
+        return {
+          ok: false,
+          errore: err instanceof Error ? err.message : 'Errore nella pubblicazione del rendiconto PDF.',
+        };
+      }
+    },
+
+    /**
+     * Genera e invia in modo STRETTAMENTE RISERVATO il PDF individuale dell'estratto conto
+     * esclusivamente al titolare dell'unità indicata (`documenti_metadata.unita_id = unitaId`, mai null),
+     * garantendo tramite RLS `can_read_documento` e controllo server-side che nessun altro condòmino
+     * possa visualizzarlo né riceverlo.
+     */
+    async inviaEstrattoContoPdfSoloAlCondomino(params: {
+      condominioId: string;
+      esercizioId: string;
+      unitaId: string;
+      notaAmministratore?: string | null;
+      inviaAncheEmail?: boolean;
+      autoreId?: string | null;
+    }): Promise<{
+      ok: boolean;
+      documentoId?: string;
+      nomeFile?: string;
+      destinatarioNome: string;
+      destinatarioEmail: string | null;
+      emailAccodata: boolean;
+      emailAvviso?: string | null;
+      errore?: string;
+    }> {
+      if (!params.unitaId) {
+        return {
+          ok: false,
+          destinatarioNome: '',
+          destinatarioEmail: null,
+          emailAccodata: false,
+          errore: 'Unità immobiliare obbligatoria per l’invio riservato al singolo condòmino.',
+        };
+      }
+
+      try {
+        const dati = await this.caricaDatiEstrattoContoCondominoPdf({
+          condominioId: params.condominioId,
+          esercizioId: params.esercizioId,
+          unitaId: params.unitaId,
+          notaAmministratore: params.notaAmministratore,
+        });
+
+        const bytes = generaPdfBinarioEstrattoContoCondomino(dati);
+        const nomeFile = nomeFileEstrattoContoCondomino({
+          condominioNome: dati.condominio.nome,
+          anno: dati.esercizio.anno,
+          interno: dati.unita.interno,
+          nominativo: dati.titolare.nome,
+        });
+
+        const { data: cartelle } = await db
+          .from('cartelle_documenti')
+          .select('id, nome_cartella')
+          .eq('condominio_id', params.condominioId);
+        const esistente = (cartelle ?? []).find(
+          (c) => c.nome_cartella.trim().toLowerCase() === 'rendiconti e estratti conto',
+        );
+        let cartellaId = esistente?.id;
+        if (!cartellaId) {
+          const nuova = unwrap(
+            await db
+              .from('cartelle_documenti')
+              .insert({
+                condominio_id: params.condominioId,
+                nome_cartella: 'Rendiconti e Estratti Conto',
+              })
+              .select('id')
+              .single(),
+          );
+          cartellaId = nuova.id;
+        }
+
+        const storagePath = `${params.condominioId}/${cartellaId}/privato_${params.unitaId}_${Date.now()}_${nomeFile}`;
+        const payloadUpload =
+          typeof Blob !== 'undefined' ? new Blob([bytes as BlobPart], { type: 'application/pdf' }) : bytes;
+        const { error: uploadError } = await db.storage
+          .from(BUCKET_DOCUMENTI_CONDOMINIO)
+          .upload(storagePath, payloadUpload as any, {
+            contentType: 'application/pdf',
+            upsert: false,
+          });
+        if (uploadError) {
+          return {
+            ok: false,
+            destinatarioNome: dati.titolare.nome,
+            destinatarioEmail: dati.titolare.email ?? null,
+            emailAccodata: false,
+            errore: uploadError.message,
+          };
+        }
+
+        const documentoId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now()}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, '0')}`;
+
+        // RISERVATO: `unita_id` è obbligatoriamente valorizzato su quella singola unità
+        const { error: insertError } = await db.from('documenti_metadata').insert({
+          id: documentoId,
+          cartella_id: cartellaId,
+          unita_id: params.unitaId,
+          url_storage: storagePath,
+          nome_file: nomeFile,
+          tipo_mime: 'application/pdf',
+        });
+        if (insertError) {
+          return {
+            ok: false,
+            destinatarioNome: dati.titolare.nome,
+            destinatarioEmail: dati.titolare.email ?? null,
+            emailAccodata: false,
+            errore: insertError.message,
+          };
+        }
+
+        // Notifica in-app strettamente privata ai soli residenti/titolari dell'unità (se non già creata dal trigger)
+        const oggi = new Date().toISOString().slice(0, 10);
+        const [anagDest, ruoliDest] = await Promise.all([
+          db
+            .from('anagrafiche_unita')
+            .select('utente_id')
+            .eq('unita_id', params.unitaId)
+            .or(`data_fine.is.null,data_fine.gte.${oggi}`),
+          db.from('utente_entita_ruolo').select('utente_id').eq('unita_id', params.unitaId),
+        ]);
+        const destinatariIds = new Set<string>();
+        for (const r of anagDest.data ?? []) if (r.utente_id) destinatariIds.add(r.utente_id);
+        for (const r of ruoliDest.data ?? []) if (r.utente_id) destinatariIds.add(r.utente_id);
+        if (params.autoreId) destinatariIds.delete(params.autoreId);
+
+        for (const uid of destinatariIds) {
+          const { data: giaPresente } = await db
+            .from('notifiche')
+            .select('id')
+            .eq('utente_id', uid)
+            .eq('riferimento_tabella', 'documenti_metadata')
+            .eq('riferimento_id', documentoId)
+            .limit(1);
+          if (!giaPresente || giaPresente.length === 0) {
+            await db.from('notifiche').insert({
+              utente_id: uid,
+              condominio_id: params.condominioId,
+              titolo: `Estratto conto personale ${dati.esercizio.anno} disponibile`,
+              corpo: `${nomeFile} — Documento riservato alla Sua unità (${dati.unita.etichetta}).`,
+              tipo: 'DOCUMENTO',
+              riferimento_tabella: 'documenti_metadata',
+              riferimento_id: documentoId,
+              letta: false,
+            });
+          }
+        }
+
+        // Email privata opzionale al solo destinatario dell'unità
+        let emailAccodata = false;
+        let emailAvviso: string | null = null;
+        if (params.inviaAncheEmail && isEmailValida(dati.titolare.email)) {
+          try {
+            const res = await db.functions.invoke('accoda-email', {
+              body: {
+                condominio_id: params.condominioId,
+                tipo_evento: 'ESTRATTO_CONTO_CONDOMINO',
+                riferimento_id: documentoId,
+                unita_id: params.unitaId,
+                esercizio_id: params.esercizioId,
+              },
+            });
+            if (res.error) {
+              emailAvviso =
+                'PDF consegnato nei Documenti riservati del condòmino, ma accodamento email non riuscito (verifica migrazione 29 e Edge Function accoda-email).';
+            } else {
+              emailAccodata = true;
+            }
+          } catch {
+            emailAvviso =
+              'PDF consegnato nei Documenti riservati del condòmino; invio email differito non disponibile.';
+          }
+        }
+
+        return {
+          ok: true,
+          documentoId,
+          nomeFile,
+          destinatarioNome: dati.titolare.nome,
+          destinatarioEmail: dati.titolare.email ?? null,
+          emailAccodata,
+          emailAvviso,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          destinatarioNome: '',
+          destinatarioEmail: null,
+          emailAccodata: false,
+          errore: err instanceof Error ? err.message : 'Errore durante l’invio riservato al condòmino.',
+        };
+      }
     },
   };
 }
