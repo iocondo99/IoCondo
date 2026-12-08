@@ -12,9 +12,9 @@ import { useRouter } from 'expo-router';
 import type { IRaccoltaDifferenziata } from '@iocondo/shared-types';
 import {
   GIORNI_SETTIMANA,
+  SUGGERIMENTI_TIPI_RIFIUTO,
   badgeGiornoRelativo,
   contestoGiorniRaccolta,
-  filtraTurniRaccolta,
   metadatiTipoRifiuto,
   nomeBreveGiornoSettimana,
   nomeGiornoSettimana,
@@ -34,17 +34,13 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
-  FilterChips,
   Icon,
-  IconButton,
   LoadingState,
   Input,
   Modal,
   ModalActions,
   NonAutorizzato,
   PageHeader,
-  ResponsiveDataView,
-  SearchBar,
   Select,
   Textarea,
   borderWidths,
@@ -52,23 +48,22 @@ import {
   focusRing,
   radii,
   space,
+  tabularNumbers,
   textStyle,
   touchTarget,
   useBreakpoint,
   useToast,
-  type DataColumn,
-  type FilterOption,
   type SelectOption,
 } from '@iocondo/ui';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useProfilo } from '@/context/ProfiloContext';
-import { SettimanaRaccolta } from '@/components/raccolta/SettimanaRaccolta';
+import { Bidone, SettimanaRaccolta, coloreBidone } from '@/components/raccolta/SettimanaRaccolta';
 import { services } from '@/services';
 
-const OPZIONI_FILTRO_GIORNI: readonly FilterOption[] = GIORNI_SETTIMANA.map((g) => ({
-  value: String(g.numero),
-  label: g.breve,
-}));
+const TIPI_RIFIUTO_RAPIDI: readonly string[] = [
+  ...SUGGERIMENTI_TIPI_RIFIUTO,
+  'Sfalci e potature',
+];
 
 const OPZIONI_SELECT_GIORNI: readonly SelectOption[] = GIORNI_SETTIMANA.map((g) => ({
   value: String(g.numero),
@@ -113,10 +108,6 @@ function AdminRaccoltaDifferenziataContenuto() {
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState(false);
 
-  // Filtri
-  const [giornoFiltro, setGiornoFiltro] = useState<string[]>([]);
-  const [ricerca, setRicerca] = useState('');
-
   // Modale creazione / modifica
   const [modaleAperta, setModaleAperta] = useState(false);
   const [turnoInModifica, setTurnoInModifica] = useState<IRaccoltaDifferenziata | null>(null);
@@ -132,7 +123,7 @@ function AdminRaccoltaDifferenziataContenuto() {
   // Eliminazione con ConfirmDialog
   const [turnoDaEliminare, setTurnoDaEliminare] = useState<IRaccoltaDifferenziata | null>(null);
 
-  // Modale Dettaglio Turno (riga cliccabile standard)
+  // Modale Dettaglio Turno
   const [turnoDettaglio, setTurnoDettaglio] = useState<IRaccoltaDifferenziata | null>(null);
   const [modaleDettaglioAperta, setModaleDettaglioAperta] = useState(false);
 
@@ -151,8 +142,6 @@ function AdminRaccoltaDifferenziataContenuto() {
   }, [condominioId]);
 
   useEffect(() => {
-    setGiornoFiltro([]);
-    setRicerca('');
     void caricaTurni();
   }, [caricaTurni]);
 
@@ -160,16 +149,11 @@ function AdminRaccoltaDifferenziataContenuto() {
   const contesto = useMemo(() => contestoGiorniRaccolta(adesso), [adesso]);
   const stats = useMemo(() => statisticheRaccolta(turni, adesso), [turni, adesso]);
 
-  const turniFiltrati = useMemo(() => {
-    const giornoNum = giornoFiltro[0] ? Number(giornoFiltro[0]) : null;
-    return filtraTurniRaccolta(turni, { giorno: giornoNum, ricerca });
-  }, [turni, giornoFiltro, ricerca]);
-
-  const apriNuovoTurno = useCallback(() => {
+  const apriNuovoTurno = useCallback((giornoPreselezionato?: GiornoSettimana) => {
     setTurnoInModifica(null);
     setTipoInput('');
-    setGiornoInput('1');
-    setGiorniSelezionati([]);
+    setGiornoInput(giornoPreselezionato ? String(giornoPreselezionato) : '1');
+    setGiorniSelezionati(giornoPreselezionato ? [giornoPreselezionato] : []);
     setNoteInput('');
     setErroriForm({});
     setErroreSalvataggio(null);
@@ -333,84 +317,13 @@ function AdminRaccoltaDifferenziataContenuto() {
       title: 'Turno eliminato',
       message: `${target.tipo_rifiuto} (${nomeGiornoSettimana(target.giorno_settimana)}) rimosso dal calendario.`,
     });
-  }, [condominioId, toast, turnoDaEliminare]);
-
-  const colonne: readonly DataColumn<IRaccoltaDifferenziata>[] = useMemo(
-    () => [
-      {
-        key: 'giorno',
-        header: 'Giorno',
-        weight: 1.6,
-        minWidth: 210,
-        mobile: 'title',
-        cell: (r) => {
-          const relativo = badgeGiornoRelativo(r.giorno_settimana, adesso);
-          return (
-            <View style={styles.cellaGiorno}>
-              <Text style={[textStyle('h4', breakpoint), styles.testoPrimario]}>
-                {nomeGiornoSettimana(r.giorno_settimana)}
-              </Text>
-              {relativo === 'oggi' ? <Badge status="in-corso" label="Oggi" /> : null}
-              {relativo === 'domani' ? <Badge status="info" label="Domani" /> : null}
-            </View>
-          );
-        },
-      },
-      {
-        key: 'tipo',
-        header: 'Tipologia rifiuto',
-        weight: 1.6,
-        minWidth: 190,
-        mobile: 'status',
-        cell: (r) => {
-          const meta = metadatiTipoRifiuto(r.tipo_rifiuto);
-          return <Badge status={meta.tono} label={r.tipo_rifiuto} icon={meta.icona} />;
-        },
-      },
-      {
-        key: 'note',
-        header: 'Note e orari di esposizione',
-        weight: 2,
-        minWidth: 200,
-        cell: (r) => (
-          <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
-            {r.note?.trim() ? r.note : 'Nessuna nota aggiuntiva'}
-          </Text>
-        ),
-      },
-      {
-        key: 'azioni',
-        header: 'Azioni',
-        align: 'end',
-        interactive: true,
-        weight: 0,
-        minWidth: 120,
-        cell: (r) => (
-          <View style={styles.azioniRiga}>
-            <IconButton
-              icon="pencil"
-              variant="ghost"
-              accessibilityLabel={`Modifica il turno ${r.tipo_rifiuto} di ${nomeGiornoSettimana(r.giorno_settimana)}`}
-              onPress={() => apriModificaTurno(r)}
-            />
-            <IconButton
-              icon="trash-2"
-              variant="ghost"
-              accessibilityLabel={`Elimina il turno ${r.tipo_rifiuto} di ${nomeGiornoSettimana(r.giorno_settimana)}`}
-              onPress={() => setTurnoDaEliminare(r)}
-            />
-          </View>
-        ),
-      },
-    ],
-    [adesso, apriModificaTurno, breakpoint],
-  );
+  }, [condominioId, toast, turnoDaEliminare, turnoDettaglio?.id]);
 
   return (
     <View style={styles.pagina}>
       <PageHeader
         title="Raccolta differenziata"
-        subtitle={`Giorni e orari di esposizione dei contenitori a ${condominioNome}.`}
+        subtitle={`Calendario settimanale dei contenitori per ${condominioNome}.`}
         breadcrumbs={[
           { label: 'Home', onPress: () => router.push('/admin/dashboard') },
           { label: 'Amministrazione' },
@@ -424,15 +337,60 @@ function AdminRaccoltaDifferenziataContenuto() {
       />
 
       {!caricamento && !errore && turni.length > 0 ? (
-        <Text style={[textStyle('body', breakpoint), styles.testoSecondario]}>
-          {stats.totaleTurni} {stats.totaleTurni === 1 ? 'ritiro' : 'ritiri'} a settimana, in {stats.giorniCoperti} giorni su 7.
-          Tocca un ritiro per modificarlo; i condòmini vedono lo stesso calendario.
-        </Text>
+        <Card style={styles.cardRiepilogo}>
+          <View style={[styles.rigaRiepilogo, isMobile && styles.rigaRiepilogoMobile]}>
+            <View style={styles.gruppoMetriche}>
+              <View style={styles.metricaItem}>
+                <View style={[styles.metricaIcona, { backgroundColor: colors.tile.navy.background }]}>
+                  <Icon name="recycle" size="indicator" color={colors.tile.navy.foreground} />
+                </View>
+                <View>
+                  <Text style={[textStyle('h4', breakpoint), styles.testoPrimario, tabularNumbers]}>
+                    {stats.totaleTurni}
+                  </Text>
+                  <Text style={[textStyle('support', breakpoint), styles.testoSecondario]}>
+                    {stats.totaleTurni === 1 ? 'Ritiro settimanale' : 'Ritiri settimanali'}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.metricaItem}>
+                <View style={[styles.metricaIcona, { backgroundColor: colors.tile.blue.background }]}>
+                  <Icon name="calendar-days" size="indicator" color={colors.tile.blue.foreground} />
+                </View>
+                <View>
+                  <Text style={[textStyle('h4', breakpoint), styles.testoPrimario, tabularNumbers]}>
+                    {stats.giorniCoperti}/7
+                  </Text>
+                  <Text style={[textStyle('support', breakpoint), styles.testoSecondario]}>
+                    Giorni coperti
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.metricaItem}>
+                <View style={[styles.metricaIcona, { backgroundColor: colors.tile.teal.background }]}>
+                  <Icon name="clock" size="indicator" color={colors.tile.teal.foreground} />
+                </View>
+                <View>
+                  <Text style={[textStyle('h4', breakpoint), styles.testoPrimario, tabularNumbers]}>
+                    {stats.turniOggi}
+                  </Text>
+                  <Text style={[textStyle('support', breakpoint), styles.testoSecondario]}>
+                    {stats.turniOggi === 1 ? 'Ritiro oggi' : 'Ritiri oggi'}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            <Text style={[textStyle('secondary', breakpoint), styles.notaOperativa]}>
+              Clicca un rifiuto per modificarlo o usa + Aggiungi direttamente sul giorno scelto.
+            </Text>
+          </View>
+        </Card>
       ) : null}
 
-      {caricamento ? (
-        <LoadingState message="Caricamento dei turni di raccolta…" />
-      ) : null}
+      {caricamento ? <LoadingState message="Caricamento dei turni di raccolta…" /> : null}
 
       {!caricamento && errore ? <ErrorState onRetry={caricaTurni} /> : null}
 
@@ -450,6 +408,7 @@ function AdminRaccoltaDifferenziataContenuto() {
           oggi={contesto.oggi}
           daLunedi
           onPressTurno={apriDettaglioTurno}
+          onAggiungi={apriNuovoTurno}
         />
       ) : null}
 
@@ -463,7 +422,7 @@ function AdminRaccoltaDifferenziataContenuto() {
         description={
           turnoInModifica
             ? 'Imposta la tipologia di rifiuto, il giorno settimanale di ritiro e le eventuali indicazioni per i residenti.'
-            : 'Imposta la tipologia di rifiuto, seleziona uno o più giorni settimanali di ritiro e aggiungi eventuali indicazioni per i residenti.'
+            : 'Scegli un rifiuto rapido o scrivilo, seleziona uno o più giorni settimanali e aggiungi eventuali indicazioni.'
         }
         actions={
           <ModalActions>
@@ -493,6 +452,54 @@ function AdminRaccoltaDifferenziataContenuto() {
           {erroreSalvataggio ? (
             <Alert tone="error" title="Salvataggio non riuscito" message={erroreSalvataggio} />
           ) : null}
+
+          <View style={styles.campoGruppo}>
+            <Text style={[textStyle('label', breakpoint), styles.etichettaCampo]}>
+              Scelta rapida tipologia
+            </Text>
+            <View style={styles.grigliaGiorni}>
+              {TIPI_RIFIUTO_RAPIDI.map((nome) => {
+                const c = coloreBidone(nome);
+                const meta = metadatiTipoRifiuto(nome);
+                const attivo = tipoInput.trim().toLowerCase() === nome.toLowerCase();
+                return (
+                  <Pressable
+                    key={nome}
+                    disabled={salvataggioInCorso}
+                    onPress={() => {
+                      setTipoInput(nome);
+                      if (erroriForm.tipo_rifiuto) {
+                        setErroriForm((prev) => ({ ...prev, tipo_rifiuto: undefined }));
+                      }
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Seleziona ${nome}`}
+                    accessibilityState={{ selected: attivo, disabled: salvataggioInCorso }}
+                    style={(state) => {
+                      const statoWeb = state as PressableStateCallbackType & {
+                        hovered?: boolean;
+                        focused?: boolean;
+                      };
+                      return [
+                        styles.chipRapido,
+                        {
+                          backgroundColor: attivo ? c.sfondo : colors.surface,
+                          borderColor: attivo ? c.pieno : colors.borderStrong,
+                          borderLeftWidth: 4,
+                          borderLeftColor: c.pieno,
+                        },
+                        statoWeb.hovered && !salvataggioInCorso && { backgroundColor: c.sfondo },
+                        Platform.OS === 'web' && statoWeb.focused ? focusRing : null,
+                      ];
+                    }}
+                  >
+                    <Icon name={meta.icona} size="indicator" color={c.testo} />
+                    <Text style={[textStyle('label', breakpoint), { color: c.testo }]}>{nome}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
 
           <Input
             inputRef={tipoInputRef}
@@ -651,53 +658,23 @@ function AdminRaccoltaDifferenziataContenuto() {
         </View>
       </Modal>
 
-      {/* Modale Visualizzazione Dettaglio Turno (aperta al click sulla riga) */}
+      {/* Modale Visualizzazione Dettaglio Turno */}
       <Modal
         visible={modaleDettaglioAperta}
         onClose={chiudiDettaglio}
         title="Dettaglio turno di raccolta"
-        description="Visualizza le informazioni complete del turno di raccolta programmato."
+        description="Informazioni del turno visibile a tutti i residenti nel calendario settimanale."
         actions={
           <ModalActions>
-            <Button
-              label="Chiudi"
-              variant="secondary"
-              onPress={chiudiDettaglio}
-            />
-            <Button
-              label="Modifica"
-              variant="primary"
-              icon="pencil"
-              onPress={apriModificaDaDettaglio}
-            />
-            <Button
-              label="Elimina"
-              variant="destructive"
-              icon="trash-2"
-              onPress={chiediEliminazioneDaDettaglio}
-            />
+            <Button label="Chiudi" variant="secondary" onPress={chiudiDettaglio} />
+            <Button label="Modifica" variant="primary" icon="pencil" onPress={apriModificaDaDettaglio} />
+            <Button label="Elimina" variant="destructive" icon="trash-2" onPress={chiediEliminazioneDaDettaglio} />
           </ModalActions>
         }
       >
         {turnoDettaglio ? (
           <View style={styles.corpoDettaglio}>
-            <View style={styles.sezioneDettaglio}>
-              <Text style={[textStyle('label', breakpoint), styles.etichettaDettaglio]}>
-                Tipologia di rifiuto
-              </Text>
-              <View style={styles.valoreDettaglioRiga}>
-                {(() => {
-                  const meta = metadatiTipoRifiuto(turnoDettaglio.tipo_rifiuto);
-                  return (
-                    <Badge
-                      status={meta.tono}
-                      label={turnoDettaglio.tipo_rifiuto}
-                      icon={meta.icona}
-                    />
-                  );
-                })()}
-              </View>
-            </View>
+            <Bidone turno={turnoDettaglio} grande />
 
             <View style={styles.sezioneDettaglio}>
               <Text style={[textStyle('label', breakpoint), styles.etichettaDettaglio]}>
@@ -714,20 +691,6 @@ function AdminRaccoltaDifferenziataContenuto() {
                 {badgeGiornoRelativo(turnoDettaglio.giorno_settimana, adesso) === 'domani' ? (
                   <Badge status="info" label="Domani" />
                 ) : null}
-              </View>
-            </View>
-
-            <View style={styles.sezioneDettaglio}>
-              <Text style={[textStyle('label', breakpoint), styles.etichettaDettaglio]}>
-                Note e orari di esposizione
-              </Text>
-              <View style={styles.boxNoteDettaglio}>
-                <Icon name="clock" size="indicator" color={colors.text.secondary} />
-                <Text style={[textStyle('body', breakpoint), styles.testoSecondario]}>
-                  {turnoDettaglio.note?.trim()
-                    ? turnoDettaglio.note
-                    : 'Nessuna indicazione particolare per i residenti.'}
-                </Text>
               </View>
             </View>
 
@@ -769,38 +732,40 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: space[6],
   },
-  grigliaStat: {
+  cardRiepilogo: {
+    padding: space[4],
+  },
+  rigaRiepilogo: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: space[4],
   },
-  grigliaStatMobile: {
-    flexDirection: 'column',
+  rigaRiepilogoMobile: {
+    alignItems: 'flex-start',
   },
-  statWrap: {
-    flex: 1,
-    minWidth: 220,
+  gruppoMetriche: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space[5],
   },
-  controlli: {
-    gap: space[4],
-    marginBottom: space[4],
-  },
-  tabellaWrap: {
-    marginTop: space[2],
-  },
-  cellaGiorno: {
+  metricaItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'nowrap',
     gap: space[2],
   },
-  azioniRiga: {
-    flexDirection: 'row',
+  metricaIcona: {
+    width: space[10],
+    height: space[10],
+    borderRadius: radii.control,
     alignItems: 'center',
-    flexWrap: 'nowrap',
-    justifyContent: 'flex-end',
-    alignSelf: 'stretch',
-    gap: space[1],
+    justifyContent: 'center',
+  },
+  notaOperativa: {
+    flexShrink: 1,
+    maxWidth: 360,
   },
   corpoDettaglio: {
     gap: space[4],
@@ -817,16 +782,6 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: space[2],
   },
-  boxNoteDettaglio: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space[2],
-    padding: space[3],
-    borderRadius: radii.control,
-    backgroundColor: colors.background,
-    borderWidth: borderWidths.thin,
-    borderColor: colors.border,
-  },
   formModale: {
     gap: space[4],
   },
@@ -838,6 +793,17 @@ const styles = StyleSheet.create({
   },
   asteriscoObbligatorio: {
     color: colors.semantic.error.foreground,
+  },
+  chipRapido: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[2],
+    minHeight: touchTarget.control,
+    paddingHorizontal: space[3],
+    paddingVertical: space[2] - borderWidths.thin,
+    borderRadius: radii.control,
+    borderWidth: borderWidths.thin,
+    ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : {}),
   },
   grigliaGiorni: {
     flexDirection: 'row',
@@ -854,6 +820,7 @@ const styles = StyleSheet.create({
     paddingVertical: space[2] - borderWidths.thin,
     borderRadius: radii.control,
     borderWidth: borderWidths.thin,
+    ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : {}),
   },
   chipGiornoAttivo: {
     backgroundColor: colors.action.default,
