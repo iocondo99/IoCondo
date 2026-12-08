@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import {
   DatePicker,
   Alert,
@@ -26,7 +26,6 @@ import {
   useBreakpoint,
   SearchBar,
   Select,
-  Tabs,
   Textarea,
   borderWidths,
   colors,
@@ -41,16 +40,18 @@ import {
   type DataColumn,
   type FileUploadItem,
   type FilterOption,
+  type IconName,
   type PickedFile,
   type RadioOption,
   type SelectOption,
-  type TabItem,
 } from '@iocondo/ui';
 import type {
   IBollettino,
   IBollettinoRiga,
   IConguaglioUnita,
   IEsercizioContabile,
+  IGestioneEsercizio,
+  IMovimentoContabile,
   IPreventivo,
   IRataDettaglio,
   IRataTestata,
@@ -63,6 +64,7 @@ import {
   calcolaImprontaSha256,
   calcolaKpiContabiliEsercizio,
   calcolaScadenzePianoRate,
+  classificaERaggruppaBollettini,
   euroToCents,
   formattaCentsItaliano,
   formattaDataItaliana,
@@ -92,11 +94,43 @@ import {
 } from '@iocondo/data';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useProfilo } from '@/context/ProfiloContext';
-import { usePaginaPiena } from '@/components/layout/AppLayout';
+import {
+  usePaginaPiena,
+  useSezioneDedicata,
+  type SezioneDedicataConfig,
+  type VoceNavigazioneDedicata,
+} from '@/components/layout/AppLayout';
 import { scaricaDocumentoPdfBinario, stampaDocumentoPdfHtml } from '@/lib/stampaPdf';
 import { services } from '@/services';
 
-type TabKey = 'registro' | 'preventivi' | 'bollettini' | 'morosita' | 'rendiconto';
+type TabKey = 'panoramica' | 'preventivi' | 'bollettini' | 'registro' | 'morosita' | 'rendiconto';
+
+const META_SEZIONI_CONTABILITA: Record<TabKey, { titolo: string; sottotitolo: string }> = {
+  panoramica: {
+    titolo: 'Panoramica Contabilità',
+    sottotitolo: 'Situazione di cassa, avanzamento dell’esercizio e accesso rapido alle sezioni.',
+  },
+  preventivi: {
+    titolo: 'Preventivi e Rate',
+    sottotitolo: 'Preventivi annuali, variazioni in corso d’anno e piano rate ordinario o straordinario.',
+  },
+  bollettini: {
+    titolo: 'Bollettini e Incassi',
+    sottotitolo: 'Verifica bozze, emissione avvisi per singola rata, incassi e riconciliazione.',
+  },
+  registro: {
+    titolo: 'Registro Spese e Movimenti',
+    sottotitolo: 'Registro cronologico Art. 1130 n. 7 c.c., fatture, storni ed export CSV.',
+  },
+  morosita: {
+    titolo: 'Morosità e Recupero Crediti',
+    sottotitolo: 'Scadenziario 180 giorni ex art. 1129 c.c. e prospetto debitori.',
+  },
+  rendiconto: {
+    titolo: 'Rendiconto e Conguagli',
+    sottotitolo: 'Fascicolo consuntivo, PDF generale o singolo condòmino e regolazione conguagli.',
+  },
+};
 
 type ModaleAttiva =
   | null
@@ -107,6 +141,9 @@ type ModaleAttiva =
   | 'nuovo-preventivo'
   | 'approva-preventivo'
   | 'emetti-rate'
+  | 'emetti-bollettini-gruppo'
+  | 'genera-bollettini-conguaglio'
+  | 'regola-conguaglio'
   | 'registra-incasso'
   | 'dettaglio-bollettino'
   | 'dettaglio-generico'
@@ -142,12 +179,43 @@ const OPZIONI_FILTRO_REGISTRO: readonly FilterOption[] = [
 ];
 
 const OPZIONI_FILTRO_BOLLETTINI: readonly FilterOption[] = [
+  { value: 'ORDINARIA', label: 'Rate ordinarie' },
+  { value: 'STRAORDINARIA', label: 'Spese straordinarie' },
   { value: 'BOZZA', label: 'Bozza / Verificati' },
   { value: 'EMESSO', label: 'Emessi' },
   { value: 'PARZIALMENTE_PAGATO', label: 'Parz. pagati' },
   { value: 'PAGATO', label: 'Pagati' },
   { value: 'SCADUTO', label: 'Scaduti' },
   { value: 'RETTIFICATO', label: 'Rettificati / Annullati' },
+];
+
+const OPZIONI_MODALITA_GENERAZIONE_RATE: readonly RadioOption[] = [
+  {
+    value: 'PREVENTIVO',
+    label: 'Piano Rate del Preventivo',
+    helperText: 'Genera 1ª Rata, 2ª Rata, 3ª Rata… dal preventivo dell’esercizio.',
+  },
+  {
+    value: 'STRAORDINARIA',
+    label: 'Spesa Straordinaria dedicata',
+    helperText:
+      'Genera bollettini separati oppure accorpa la spesa straordinaria dentro una rata in bozza.',
+  },
+];
+
+const OPZIONI_MODALITA_BOLLETTINO_STRAORD: readonly RadioOption[] = [
+  {
+    value: 'SEPARATO',
+    label: 'Bollettini a parte (per lavori straordinari)',
+    helperText:
+      'Crea avvisi dedicati e separati dalle rate ordinarie (in rata unica oppure a rate).',
+  },
+  {
+    value: 'ACCORPA_IN_RATA',
+    label: 'Aggiungi dentro una rata in bozza esistente',
+    helperText:
+      'Inserisce la quota straordinaria come riga aggiuntiva nei bollettini in bozza della rata scelta.',
+  },
 ];
 
 const OPZIONI_TAG_SPESA_RADIO: readonly RadioOption[] = [
@@ -341,7 +409,7 @@ function AdminContabilitaContenuto() {
   const [erroreCaricamento, setErroreCaricamento] = useState<string | null>(null);
   const [esercizi, setEsercizi] = useState<IEsercizioContabile[]>([]);
   const [esercizioSelezionatoId, setEsercizioSelezionatoId] = useState<string>('');
-  const [schedaAttiva, setSchedaAttiva] = useState<TabKey>('registro');
+  const [schedaAttiva, setSchedaAttiva] = useState<TabKey>('panoramica');
   // Vista a pagina intera del registro (pulsante "Espandi"): elenco sintetico con le azioni di riga.
   const [registroEspanso, setRegistroEspanso] = useState(false);
   // Registro espanso: menu laterale nascosto e pagina a tutta larghezza.
@@ -358,6 +426,8 @@ function AdminContabilitaContenuto() {
   const [rateTestate, setRateTestate] = useState<IRataTestata[]>([]);
   const [rateDettagli, setRateDettagli] = useState<IRataDettaglio[]>([]);
   const [bollettini, setBollettini] = useState<IBollettino[]>([]);
+  const [bollettiniRighe, setBollettiniRighe] = useState<IBollettinoRiga[]>([]);
+  const [gestioniEsercizio, setGestioniEsercizio] = useState<IGestioneEsercizio[]>([]);
   const [analisiMorosita, setAnalisiMorosita] = useState<AnalisiMorositaCondominioOutput | null>(
     null,
   );
@@ -376,10 +446,12 @@ function AdminContabilitaContenuto() {
   // Filtri scheda Bollettini
   const [ricercaBollettini, setRicercaBollettini] = useState('');
   const [filtroStatoBollettini, setFiltroStatoBollettini] = useState<readonly string[]>([]);
+  const [filtroGruppoBollettini, setFiltroGruppoBollettini] = useState<string>('');
 
   // Modale attiva (una sola modale aperta alla volta come da Sez. 13 Design System)
   const [modaleAttiva, setModaleAttiva] = useState<ModaleAttiva>(null);
-  const [confermaEmettiTuttiAperto, setConfermaEmettiTuttiAperto] = useState(false);
+  const [gruppoEmissioneSelezionato, setGruppoEmissioneSelezionato] = useState<string>('');
+  const [emettiInviaEmail, setEmettiInviaEmail] = useState<boolean>(true);
   const [operazioneInCorso, setOperazioneInCorso] = useState(false);
   const [ricalcoloInCorso, setRicalcoloInCorso] = useState(false);
   const [dettaglio, setDettaglio] = useState<DettaglioSelezionato | null>(null);
@@ -455,6 +527,7 @@ function AdminContabilitaContenuto() {
   ]);
   const [prevNoteInput, setPrevNoteInput] = useState('');
   const [prevErroreForm, setPrevErroreForm] = useState<string | null>(null);
+  const [preventivoBaseVariazione, setPreventivoBaseVariazione] = useState<IPreventivo | null>(null);
 
   // Stato Form Modale "Approva preventivo"
   const [preventivoDaApprovare, setPreventivoDaApprovare] = useState<IPreventivo | null>(null);
@@ -462,17 +535,45 @@ function AdminContabilitaContenuto() {
   const [deliberaPrevInput, setDeliberaPrevInput] = useState('');
   const [erroreApprovaPrev, setErroreApprovaPrev] = useState<string | null>(null);
 
-  // Stato Form Modale "Emetti rate"
+  // Stato Form Modale "Emetti rate" (Piano rate preventivo + Spesa Straordinaria)
+  const [modalitaGenerazioneRate, setModalitaGenerazioneRate] = useState<
+    'PREVENTIVO' | 'STRAORDINARIA'
+  >('PREVENTIVO');
   const [ratePreventivoId, setRatePreventivoId] = useState<string>('');
   const [rateTabellaId, setRateTabellaId] = useState<string>('');
   const [rateNumeroScadenze, setRateNumeroScadenze] = useState<string>('4');
   const [rateCadenzaMesi, setRateCadenzaMesi] = useState<CadenzaScadenzeInput>('AUTO');
   const [ratePrimaScadenza, setRatePrimaScadenza] = useState<string>(oggiIso());
-  const [ratePubblicaSubito, setRatePubblicaSubito] = useState<boolean>(true);
+  const [ratePubblicaSubito, setRatePubblicaSubito] = useState<boolean>(false);
   const [rateOverrideBozza, setRateOverrideBozza] = useState<boolean>(false);
   const [rateMotivoOverride, setRateMotivoOverride] = useState<string>('');
   const [rateDeliberaOverride, setRateDeliberaOverride] = useState<string>('');
+  const [straordMovimentoId, setStraordMovimentoId] = useState<string>('');
+  const [straordTitolo, setStraordTitolo] = useState<string>('');
+  const [straordImportoEuro, setStraordImportoEuro] = useState<string>('');
+  const [straordDelibera, setStraordDelibera] = useState<string>('');
+  const [straordTabellaId, setStraordTabellaId] = useState<string>('');
+  const [straordModalitaBollettino, setStraordModalitaBollettino] = useState<
+    'SEPARATO' | 'ACCORPA_IN_RATA'
+  >('SEPARATO');
+  const [straordRataTargetId, setStraordRataTargetId] = useState<string>('');
+  const [straordNumeroRate, setStraordNumeroRate] = useState<string>('1');
+  const [straordCadenzaMesi, setStraordCadenzaMesi] = useState<CadenzaScadenzeInput>('AUTO');
+  const [straordPrimaScadenza, setStraordPrimaScadenza] = useState<string>(oggiIso());
   const [rateErroreForm, setRateErroreForm] = useState<string | null>(null);
+
+  // Stato Form Modali Conguagli
+  const [congBollScadenza, setCongBollScadenza] = useState<string>(oggiIso());
+  const [congBollTitolo, setCongBollTitolo] = useState<string>('');
+  const [congBollErrore, setCongBollErrore] = useState<string | null>(null);
+  const [conguaglioDaRegolare, setConguaglioDaRegolare] = useState<IConguaglioUnita | null>(null);
+  const [regolaConguaglioScelta, setRegolaConguaglioScelta] = useState<
+    'BOLLETTINO_SEPARATO' | 'COMPENSA_RATA' | 'RIMBORSO' | 'RIPORTO'
+  >('BOLLETTINO_SEPARATO');
+  const [regolaConguaglioScadenza, setRegolaConguaglioScadenza] = useState<string>(oggiIso());
+  const [regolaConguaglioEsercizioDestId, setRegolaConguaglioEsercizioDestId] =
+    useState<string>('');
+  const [regolaConguaglioErrore, setRegolaConguaglioErrore] = useState<string | null>(null);
 
   // Stato Form Modale 3: "Registra incasso"
   const [incassoUnitaId, setIncassoUnitaId] = useState<string>('');
@@ -533,6 +634,8 @@ function AdminContabilitaContenuto() {
     setRateTestate([]);
     setRateDettagli([]);
     setBollettini([]);
+    setBollettiniRighe([]);
+    setGestioniEsercizio([]);
     setAnalisiMorosita(null);
     setScadenziarioRecupero([]);
     setFondi([]);
@@ -543,8 +646,22 @@ function AdminContabilitaContenuto() {
     setSpesaUnitaCustomIds([]);
     setSpesaAllegatoFiles([]);
     setSpesaAllegatoPicked(null);
+    setModalitaGenerazioneRate('PREVENTIVO');
     setRatePreventivoId('');
     setRateTabellaId('');
+    setStraordMovimentoId('');
+    setStraordTitolo('');
+    setStraordImportoEuro('');
+    setStraordDelibera('');
+    setStraordTabellaId('');
+    setStraordModalitaBollettino('SEPARATO');
+    setStraordRataTargetId('');
+    setPreventivoBaseVariazione(null);
+    setCongBollTitolo('');
+    setCongBollErrore(null);
+    setConguaglioDaRegolare(null);
+    setRegolaConguaglioEsercizioDestId('');
+    setRegolaConguaglioErrore(null);
     setIncassoUnitaId('');
     setIncassoPagatoreNome('');
     setNotaSinteticaInput('');
@@ -561,13 +678,15 @@ function AdminContabilitaContenuto() {
     setMovimentoDaStornare(null);
     setPreventivoDaApprovare(null);
     setModaleAttiva(null);
-    setConfermaEmettiTuttiAperto(false);
+    setGruppoEmissioneSelezionato('');
+    setEmettiInviaEmail(true);
     setRicercaRegistro('');
     setFiltroChipRegistro([]);
     setFiltroDataDa('');
     setFiltroDataA('');
     setRicercaBollettini('');
     setFiltroStatoBollettini([]);
+    setFiltroGruppoBollettini('');
   }, [condominio?.id]);
 
   const mappaUnitaLabel = useMemo(() => {
@@ -593,13 +712,18 @@ function AdminContabilitaContenuto() {
 
   const mappaUnitaPerBollettino = useMemo(() => {
     const map = new Map<string, string>();
+    for (const r of bollettiniRighe) {
+      if (r.bollettino_id && r.unita_id && !map.has(r.bollettino_id)) {
+        map.set(r.bollettino_id, r.unita_id);
+      }
+    }
     for (const d of rateDettagli) {
-      if (d.bollettino_id) {
+      if (d.bollettino_id && !map.has(d.bollettino_id)) {
         map.set(d.bollettino_id, d.unita_id);
       }
     }
     return map;
-  }, [rateDettagli]);
+  }, [bollettiniRighe, rateDettagli]);
 
   const risolviDestinatarioBollettino = useCallback(
     (b: IBollettino): string => {
@@ -675,9 +799,13 @@ function AdminContabilitaContenuto() {
           setRateTabellaId((prev) =>
             prev && tabelle.some((t) => t.id === prev) ? prev : primaTabellaId,
           );
+          setStraordTabellaId((prev) =>
+            prev && tabelle.some((t) => t.id === prev) ? prev : primaTabellaId,
+          );
         } else {
           setSpesaTabellaId('');
           setRateTabellaId('');
+          setStraordTabellaId('');
         }
 
         const primaUnitaId = unitaList[0]?.id ?? '';
@@ -715,6 +843,8 @@ function AdminContabilitaContenuto() {
           setRateTestate([]);
           setRateDettagli([]);
           setBollettini([]);
+          setBollettiniRighe([]);
+          setGestioniEsercizio([]);
           setAnalisiMorosita(null);
           setScadenziarioRecupero([]);
           setConguagli([]);
@@ -733,6 +863,7 @@ function AdminContabilitaContenuto() {
           prevList,
           testateList,
           bollList,
+          gestioniList,
           morositaRes,
           scadenziarioList,
           conguagliList,
@@ -747,6 +878,7 @@ function AdminContabilitaContenuto() {
           services.contabilita.listBollettini(condominio.id, {
             esercizioId: esCorrente.id,
           }),
+          services.contabilita.listGestioniEsercizio(condominio.id, esCorrente.id),
           services.contabilita.analizzaMorositaCondominio({
             condominioId: condominio.id,
             esercizioId: esCorrente.id,
@@ -757,9 +889,13 @@ function AdminContabilitaContenuto() {
           services.contabilita.listConguagliEsercizio(condominio.id, esCorrente.id),
         ]);
 
-        const dettagliArrays = await Promise.all(
-          testateList.map((t) => services.rate.listDettaglio(t.id)),
-        );
+        const [dettagliArrays, righeBollList] = await Promise.all([
+          Promise.all(testateList.map((t) => services.rate.listDettaglio(t.id))),
+          services.contabilita.listBollettiniRighe(
+            condominio.id,
+            bollList.map((b) => b.id),
+          ),
+        ]);
         const tuttiDettagli = dettagliArrays.flat();
 
         setRegistro(righeReg);
@@ -767,6 +903,8 @@ function AdminContabilitaContenuto() {
         setRateTestate(testateList);
         setRateDettagli(tuttiDettagli);
         setBollettini(bollList);
+        setBollettiniRighe(righeBollList);
+        setGestioniEsercizio(gestioniList);
         setAnalisiMorosita(morositaRes);
         setScadenziarioRecupero(scadenziarioList);
         setConguagli(conguagliList);
@@ -797,20 +935,13 @@ function AdminContabilitaContenuto() {
 
   // Seleziona la scheda richiesta se presente nei query params
   useEffect(() => {
-    if (targetTab && ['registro', 'preventivi', 'bollettini', 'morosita', 'rendiconto'].includes(targetTab)) {
+    if (
+      targetTab &&
+      ['panoramica', 'registro', 'preventivi', 'bollettini', 'morosita', 'rendiconto'].includes(targetTab)
+    ) {
       setSchedaAttiva(targetTab as TabKey);
     }
   }, [targetTab]);
-
-  // Breadcrumb istituzionali richiesti: Home / Amministrazione / Contabilità
-  const breadcrumbs: readonly BreadcrumbItem[] = useMemo(
-    () => [
-      { label: 'Home', onPress: () => router.push('/admin/dashboard') },
-      { label: 'Amministrazione', onPress: () => router.push('/admin/dashboard') },
-      { label: 'Contabilità' },
-    ],
-    [router],
-  );
 
   // Calcolo KPI tramite funzione pura di dominio (B-03 / B-04)
   const kpiContabili = useMemo(
@@ -870,24 +1001,238 @@ function AdminContabilitaContenuto() {
     });
   }, [filtroChipRegistro, filtroDataA, filtroDataDa, registro, ricercaRegistro]);
 
-  // Filtro Bollettini per stato e ricerca testuale (con nomi risolti B-07/B-12)
+  // Classificazione e raggruppamento bollettini per singola rata (1ª, 2ª, ...) e Spese Straordinarie
+  const classificazioneBollettini = useMemo(
+    () =>
+      classificaERaggruppaBollettini({
+        bollettini,
+        righeBollettini: bollettiniRighe,
+        rateTestate,
+        rateDettagli,
+        gestioni: gestioniEsercizio,
+      }),
+    [bollettini, bollettiniRighe, gestioniEsercizio, rateDettagli, rateTestate],
+  );
+
+  const bollettiniInBozzaOVerificati = useMemo(
+    () => bollettini.filter((b) => b.stato === 'BOZZA' || b.stato === 'VERIFICATO'),
+    [bollettini],
+  );
+
+  const gruppiConBozze = useMemo(
+    () => classificazioneBollettini.gruppi.filter((g) => g.bollettiniInBozza.length > 0),
+    [classificazioneBollettini.gruppi],
+  );
+
+  const opzioniGruppiEmissioneRadio: readonly RadioOption[] = useMemo(() => {
+    const base: RadioOption[] = gruppiConBozze.map((g) => {
+      const etichettaTipo = g.tipo === 'STRAORDINARIA' ? 'Spesa Straordinaria' : 'Rata Ordinaria';
+      return {
+        value: g.chiaveGruppo,
+        label: `${g.titolo} (${g.bollettiniInBozza.length} avvisi)`,
+        helperText: `${etichettaTipo} · Scadenza ${formattaDataItaliana(g.dataScadenza)} · Totale ${formattaCentsItaliano(g.totaleBozzeCent, true)}`,
+      };
+    });
+    if (gruppiConBozze.length >= 2) {
+      const totCent = gruppiConBozze.reduce((acc, g) => acc + g.totaleBozzeCent, 0);
+      base.push({
+        value: '__TUTTI__',
+        label: `Tutte le bozze insieme (${bollettiniInBozzaOVerificati.length} avvisi)`,
+        helperText: `Emette contemporaneamente tutti i gruppi in bozza · Totale ${formattaCentsItaliano(totCent, true)}`,
+      });
+    }
+    return base;
+  }, [bollettiniInBozzaOVerificati.length, gruppiConBozze]);
+
+  const opzioniGruppiBollettiniSelect: readonly SelectOption[] = useMemo(
+    () => [
+      { value: '', label: 'Tutte le rate e spese straordinarie' },
+      ...classificazioneBollettini.gruppi.map((g) => ({
+        value: g.chiaveGruppo,
+        label:
+          g.bollettiniInBozza.length > 0
+            ? `${g.titolo} — ${g.bollettiniInBozza.length} in bozza (scad. ${formattaDataItaliana(g.dataScadenza)})`
+            : `${g.titolo} — ${g.bollettini.length} emessi (scad. ${formattaDataItaliana(g.dataScadenza)})`,
+      })),
+    ],
+    [classificazioneBollettini.gruppi],
+  );
+
+  const gruppoFiltroSelezionato = useMemo(
+    () =>
+      filtroGruppoBollettini
+        ? classificazioneBollettini.gruppi.find((g) => g.chiaveGruppo === filtroGruppoBollettini) ??
+          null
+        : null,
+    [classificazioneBollettini.gruppi, filtroGruppoBollettini],
+  );
+
+  const opzioniSpeseStraordinarieRegistro: readonly SelectOption[] = useMemo(
+    () => [
+      { value: '', label: 'Nuova spesa straordinaria libera (riparto per millesimi)' },
+      ...registro
+        .filter(
+          (r) =>
+            r.movimento.segno === '-' &&
+            !r.movimento.storno_di_id &&
+            r.movimento.stato_spesa !== 'STORNATA' &&
+            r.movimento.tag_spesa === 'STRAORDINARIA',
+        )
+        .map((r) => {
+          const cent =
+            r.movimento.importo_centesimi ?? Math.round(Number(r.movimento.importo ?? 0) * 100);
+          return {
+            value: r.movimento.id,
+            label: `#${r.movimento.numero_progressivo ?? '—'} ${r.movimento.descrizione ?? 'Spesa straordinaria'} (${formattaCentsItaliano(cent, true)})`,
+          };
+        }),
+    ],
+    [registro],
+  );
+
+  const opzioniRateInBozzaPerAccorpo: readonly SelectOption[] = useMemo(
+    () =>
+      classificazioneBollettini.gruppi
+        .filter(
+          (g) => g.tipo === 'ORDINARIA' && g.rataTestataId && g.bollettiniInBozza.length > 0,
+        )
+        .map((g) => ({
+          value: g.rataTestataId!,
+          label: `${g.titolo} — ${g.bollettiniInBozza.length} bozze (scad. ${formattaDataItaliana(g.dataScadenza)})`,
+        })),
+    [classificazioneBollettini.gruppi],
+  );
+
+  const conguagliDebitoDaRegolare = useMemo(
+    () =>
+      conguagli.filter(
+        (c) =>
+          c.saldo_conguaglio_centesimi > 0 &&
+          (!c.modalita_regolazione || c.modalita_regolazione === 'DA_REGOLARE'),
+      ),
+    [conguagli],
+  );
+
+  const opzioniEserciziSuccessiviSelect: readonly SelectOption[] = useMemo(
+    () =>
+      esercizi
+        .filter((e) => !esercizioAttivo || e.anno > esercizioAttivo.anno)
+        .map((e) => ({
+          value: e.id,
+          label: `Esercizio ${e.anno}`,
+        })),
+    [esercizi, esercizioAttivo],
+  );
+
+  const tornaAlGestionale = useCallback(() => {
+    router.push('/admin/dashboard' as Href);
+  }, [router]);
+
+  const selezionaSezione = useCallback((id: string) => {
+    setSchedaAttiva(id as TabKey);
+  }, []);
+
+  const bollettiniBozzaCount = bollettiniInBozzaOVerificati.length;
+
+  const vociNavigazioneContabilita: readonly VoceNavigazioneDedicata[] = useMemo(
+    () => [
+      { id: 'panoramica', label: 'Panoramica', mobileLabel: 'Panoramica', icon: 'layout-dashboard' },
+      { id: 'preventivi', label: 'Preventivi e Rate', mobileLabel: 'Preventivi', icon: 'calculator' },
+      {
+        id: 'bollettini',
+        label: 'Bollettini e Incassi',
+        mobileLabel: 'Bollettini',
+        icon: 'receipt',
+        badge: bollettiniBozzaCount,
+      },
+      { id: 'registro', label: 'Registro Spese', mobileLabel: 'Registro', icon: 'file-text' },
+      {
+        id: 'morosita',
+        label: 'Morosità',
+        mobileLabel: 'Morosità',
+        icon: 'alert-triangle',
+        badge: kpiContabili.numeroMorosi,
+      },
+      {
+        id: 'rendiconto',
+        label: 'Rendiconto',
+        mobileLabel: 'Rendiconto',
+        icon: 'check-square',
+        badge: conguagliDebitoDaRegolare.length,
+      },
+    ],
+    [bollettiniBozzaCount, conguagliDebitoDaRegolare.length, kpiContabili.numeroMorosi],
+  );
+
+  const sezioneDedicataConfig: SezioneDedicataConfig = useMemo(
+    () => ({
+      titolo: 'Contabilità',
+      sottotitolo: condominio?.nome
+        ? esercizioAttivo
+          ? `${condominio.nome} · Esercizio ${esercizioAttivo.anno}`
+          : condominio.nome
+        : undefined,
+      etichettaIndietro: 'Torna al gestionale',
+      percorsoBreadcrumb: 'Gestionale › Contabilità',
+      onIndietro: tornaAlGestionale,
+      voci: vociNavigazioneContabilita,
+      voceAttivaId: schedaAttiva,
+      onSelezionaVoce: selezionaSezione,
+      larghezzaPiena: true,
+    }),
+    [condominio?.nome, esercizioAttivo, schedaAttiva, selezionaSezione, tornaAlGestionale, vociNavigazioneContabilita],
+  );
+
+  useSezioneDedicata(sezioneDedicataConfig);
+
+  const metaSezione = META_SEZIONI_CONTABILITA[schedaAttiva];
+
+  const breadcrumbs: readonly BreadcrumbItem[] = useMemo(
+    () =>
+      schedaAttiva === 'panoramica'
+        ? [{ label: 'Gestionale', onPress: tornaAlGestionale }, { label: 'Contabilità' }]
+        : [
+            { label: 'Gestionale', onPress: tornaAlGestionale },
+            { label: 'Contabilità', onPress: () => setSchedaAttiva('panoramica') },
+            { label: metaSezione.titolo },
+          ],
+    [metaSezione.titolo, schedaAttiva, tornaAlGestionale],
+  );
+
+  // Filtro Bollettini per gruppo rata/spesa, tipologia/stato e ricerca testuale
   const bollettiniFiltrati = useMemo(() => {
     const q = ricercaBollettini.trim().toLowerCase();
     const oggi = oggiIso();
-    const statiAttivi = new Set(filtroStatoBollettini);
+    const chips = new Set(filtroStatoBollettini);
+    const haTipoOrd = chips.has('ORDINARIA');
+    const haTipoStra = chips.has('STRAORDINARIA');
+    const statiKeys = ['BOZZA', 'EMESSO', 'PARZIALMENTE_PAGATO', 'PAGATO', 'SCADUTO', 'RETTIFICATO'] as const;
+    const haFiltroStato = statiKeys.some((k) => chips.has(k));
 
     return bollettini.filter((b) => {
-      if (statiAttivi.size > 0) {
+      const classif = classificazioneBollettini.perBollettino.get(b.id);
+      if (filtroGruppoBollettini && classif?.chiaveGruppo !== filtroGruppoBollettini) {
+        return false;
+      }
+
+      if (haTipoOrd || haTipoStra) {
+        const isStra =
+          classif?.tipo === 'STRAORDINARIA' || classif?.contieneStraordinaria === true;
+        if (haTipoOrd && !haTipoStra && isStra) return false;
+        if (haTipoStra && !haTipoOrd && !isStra) return false;
+      }
+
+      if (haFiltroStato) {
         const scaduto = isBollettinoScaduto(b, oggi);
         const corrisponde =
-          (statiAttivi.has('BOZZA') && (b.stato === 'BOZZA' || b.stato === 'VERIFICATO')) ||
-          (statiAttivi.has('EMESSO') && b.stato === 'EMESSO' && !scaduto) ||
-          (statiAttivi.has('PARZIALMENTE_PAGATO') &&
+          (chips.has('BOZZA') && (b.stato === 'BOZZA' || b.stato === 'VERIFICATO')) ||
+          (chips.has('EMESSO') && b.stato === 'EMESSO' && !scaduto) ||
+          (chips.has('PARZIALMENTE_PAGATO') &&
             b.stato === 'PARZIALMENTE_PAGATO' &&
             !scaduto) ||
-          (statiAttivi.has('PAGATO') && b.stato === 'PAGATO') ||
-          (statiAttivi.has('SCADUTO') && scaduto) ||
-          (statiAttivi.has('RETTIFICATO') &&
+          (chips.has('PAGATO') && b.stato === 'PAGATO') ||
+          (chips.has('SCADUTO') && scaduto) ||
+          (chips.has('RETTIFICATO') &&
             (b.stato === 'RETTIFICATO' || b.stato === 'ANNULLATO'));
         if (!corrisponde) return false;
       }
@@ -898,6 +1243,7 @@ function AdminContabilitaContenuto() {
         nomeRisolto,
         b.intestazione_destinatario,
         b.causale_versamento ?? '',
+        classif?.titolo ?? '',
         b.stato,
         String(b.numero_progressivo),
       ]
@@ -905,12 +1251,14 @@ function AdminContabilitaContenuto() {
         .toLowerCase()
         .includes(q);
     });
-  }, [bollettini, filtroStatoBollettini, ricercaBollettini, risolviDestinatarioBollettino]);
-
-  const bollettiniInBozzaOVerificati = useMemo(
-    () => bollettini.filter((b) => b.stato === 'BOZZA' || b.stato === 'VERIFICATO'),
-    [bollettini],
-  );
+  }, [
+    bollettini,
+    classificazioneBollettini.perBollettino,
+    filtroGruppoBollettini,
+    filtroStatoBollettini,
+    ricercaBollettini,
+    risolviDestinatarioBollettino,
+  ]);
 
   // Anteprima live delle scadenze del piano rate (B-17)
   const scadenzeRatePreview = useMemo(() => {
@@ -929,6 +1277,32 @@ function AdminContabilitaContenuto() {
       return null;
     }
   }, [esercizioAttivo?.anno, rateCadenzaMesi, rateNumeroScadenze, ratePrimaScadenza]);
+
+  // Anteprima live delle scadenze per Spesa Straordinaria
+  const scadenzeStraordPreview = useMemo(() => {
+    const numRate = Math.max(1, Math.min(12, parseInt(straordNumeroRate, 10) || 1));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(straordPrimaScadenza)) return null;
+    try {
+      const cadenzaNum =
+        straordCadenzaMesi === 'AUTO'
+          ? 'AUTO'
+          : (Number(straordCadenzaMesi) as CadenzaScadenzeInput);
+      const titoloClean = straordTitolo
+        .trim()
+        .replace(/^spesa\s+straordinaria\s*[—–-]\s*/i, '')
+        .trim();
+      return calcolaScadenzePianoRate({
+        primaScadenzaIso: straordPrimaScadenza,
+        numeroRate: numRate,
+        cadenzaMesi: cadenzaNum,
+        prefissoDescrizione: titoloClean
+          ? `Spesa Straordinaria — ${titoloClean}`
+          : 'Spesa Straordinaria',
+      });
+    } catch {
+      return null;
+    }
+  }, [straordCadenzaMesi, straordNumeroRate, straordPrimaScadenza, straordTitolo]);
 
   // Valutazione completezza dei 3 documenti del Rendiconto (Sez. 8: RC-K1..K5)
   const statoDocumentiRendiconto = useMemo(() => {
@@ -1456,6 +1830,7 @@ function AdminContabilitaContenuto() {
       return;
     }
     const tabellaDefault = spesaTabellaId || tabelleMillesimali[0]?.id || '';
+    setPreventivoBaseVariazione(null);
     setPrevVoci([
       {
         id: 'v-1',
@@ -1484,6 +1859,51 @@ function AdminContabilitaContenuto() {
     setModaleAttiva('nuovo-preventivo');
   };
 
+  const apriModaleVariazionePreventivo = async (prevBase: IPreventivo) => {
+    if (!condominio?.id || !esercizioAttivo?.id) return;
+    const tabellaDefault = spesaTabellaId || tabelleMillesimali[0]?.id || '';
+    setPreventivoBaseVariazione(prevBase);
+    setPrevErroreForm(null);
+    setPrevNoteInput(
+      prevBase.note?.trim()
+        ? prevBase.note.trim()
+        : `Variazione in corso d’esercizio da Preventivo v.${prevBase.versione}`,
+    );
+
+    let righeForm: VocePreventivoForm[] = [];
+    try {
+      const dett = await services.contabilita.getPreventivoConVoci(prevBase.id, condominio.id);
+      if (dett && dett.voci.length > 0) {
+        righeForm = dett.voci.map((v, idx) => {
+          const catMatch = vociCatalogo.find((vc) => vc.id === v.voce_spesa_id);
+          return {
+            id: `var-${Date.now()}-${idx}`,
+            voceCodice: catMatch?.codice ?? 'ALTRO',
+            descrizione: v.descrizione,
+            tabellaMillesimaleId: v.tabella_millesimale_id || tabellaDefault,
+            importoEuro: (v.importo_previsto_centesimi / 100).toFixed(2).replace('.', ','),
+          };
+        });
+      }
+    } catch {
+      // Fallback con riga singola precompilata dal totale precedente
+    }
+    if (righeForm.length === 0) {
+      righeForm = [
+        {
+          id: `var-${Date.now()}-0`,
+          voceCodice: 'MANUT_ORDINARIA',
+          descrizione: `Spese previsionali aggiornate (da v.${prevBase.versione})`,
+          tabellaMillesimaleId: tabellaDefault,
+          importoEuro: (prevBase.totale_previsto_centesimi / 100).toFixed(2).replace('.', ','),
+        },
+      ];
+    }
+
+    setPrevVoci(righeForm);
+    setModaleAttiva('nuovo-preventivo');
+  };
+
   const handleConfermaNuovoPreventivo = async () => {
     if (operazioneInCorso || !condominio?.id || !esercizioAttivo?.id) return;
     setPrevErroreForm(null);
@@ -1491,6 +1911,7 @@ function AdminContabilitaContenuto() {
     try {
       const vociInput: {
         codiceVoce: string;
+        voceSpesaId: string | null;
         categoria: string;
         descrizione: string;
         importoPrevistoCent: number;
@@ -1506,8 +1927,10 @@ function AdminContabilitaContenuto() {
         const voceCat =
           vociCatalogo.find((v) => v.codice === riga.voceCodice) ??
           VOCI_SPESA_CATALOGO_DEFAULT.find((v) => v.codice === riga.voceCodice);
+        const voceDb = vociCatalogo.find((v) => v.codice === riga.voceCodice);
         vociInput.push({
           codiceVoce: riga.voceCodice,
+          voceSpesaId: voceDb?.id ?? null,
           categoria: voceCat?.nome ?? riga.voceCodice,
           descrizione: riga.descrizione.trim() || voceCat?.nome || riga.voceCodice,
           importoPrevistoCent: cent,
@@ -1522,20 +1945,43 @@ function AdminContabilitaContenuto() {
       }
 
       setOperazioneInCorso(true);
-      const creato = await services.contabilita.creaPreventivo({
-        condominioId: condominio.id,
-        esercizioId: esercizioAttivo.id,
-        note: prevNoteInput.trim() || null,
-        voci: vociInput,
-        autoreId: profilo?.id ?? null,
-      });
+      if (preventivoBaseVariazione) {
+        const esitoVar = await services.contabilita.creaNuovaVersionePreventivo({
+          preventivoPrecedenteId: preventivoBaseVariazione.id,
+          condominioId: condominio.id,
+          voci: vociInput.map((v) => ({
+            voceSpesaId: v.voceSpesaId,
+            tabellaMillesimaleId: v.tabellaMillesimaleId,
+            criterioRipartizione: v.criterioChiPaga,
+            descrizione: v.descrizione,
+            importoPrevistoCent: v.importoPrevistoCent,
+          })),
+          note: prevNoteInput.trim() || null,
+          autoreId: profilo?.id ?? null,
+        });
+        setRatePreventivoId(esitoVar.nuovoPreventivo.id);
+        setPreventivoBaseVariazione(null);
+        setModaleAttiva(null);
+        toast.show({
+          tone: 'success',
+          message: `Creata variazione Preventivo v.${esitoVar.nuovoPreventivo.versione} in bozza. Approvala in assemblea quando pronta.`,
+        });
+      } else {
+        const creato = await services.contabilita.creaPreventivo({
+          condominioId: condominio.id,
+          esercizioId: esercizioAttivo.id,
+          note: prevNoteInput.trim() || null,
+          voci: vociInput,
+          autoreId: profilo?.id ?? null,
+        });
 
-      setRatePreventivoId(creato.preventivo.id);
-      setModaleAttiva(null);
-      toast.show({
-        tone: 'success',
-        message: `Preventivo v.${creato.preventivo.versione} creato in stato Bozza.`,
-      });
+        setRatePreventivoId(creato.preventivo.id);
+        setModaleAttiva(null);
+        toast.show({
+          tone: 'success',
+          message: `Preventivo v.${creato.preventivo.versione} creato in stato Bozza.`,
+        });
+      }
       await caricaDati(esercizioAttivo.id);
     } catch (err) {
       setPrevErroreForm(
@@ -1587,7 +2033,25 @@ function AdminContabilitaContenuto() {
     }
   };
 
-  const apriModaleEmettiRate = () => {
+  const handleSelezionaMovimentoStraordinario = (movId: string) => {
+    setStraordMovimentoId(movId);
+    if (!movId) return;
+    const riga = registro.find((r) => r.movimento.id === movId);
+    if (!riga) return;
+    const m = riga.movimento;
+    const cent = m.importo_centesimi ?? Math.round(Number(m.importo ?? 0) * 100);
+    setStraordTitolo((m.descrizione ?? '').trim());
+    setStraordImportoEuro((cent / 100).toFixed(2).replace('.', ','));
+    if (m.tabella_millesimale_id) {
+      setStraordTabellaId(m.tabella_millesimale_id);
+    }
+    setStraordDelibera(m.delibera_riferimento ?? '');
+  };
+
+  const apriModaleEmettiRate = (opzioni?: {
+    modalita?: 'PREVENTIVO' | 'STRAORDINARIA';
+    movimento?: IMovimentoContabile;
+  }) => {
     if (!esercizioAttivo?.id) {
       toast.show({
         tone: 'warning',
@@ -1596,22 +2060,167 @@ function AdminContabilitaContenuto() {
       apriModaleApriEsercizio();
       return;
     }
+    const haOpzioni = Boolean(opzioni && typeof opzioni === 'object' && ('modalita' in opzioni || 'movimento' in opzioni));
+    const modalitaTarget = haOpzioni && opzioni?.modalita ? opzioni.modalita : 'PREVENTIVO';
+    setModalitaGenerazioneRate(modalitaTarget);
+
     if (preventivi.length > 0 && !ratePreventivoId) {
       setRatePreventivoId(preventivi[0]?.id ?? '');
     }
-    if (tabelleMillesimali.length > 0 && !rateTabellaId) {
-      setRateTabellaId(tabelleMillesimali[0]?.id ?? '');
+    const primaTab = tabelleMillesimali[0]?.id ?? '';
+    if (primaTab && !rateTabellaId) {
+      setRateTabellaId(primaTab);
+    }
+    if (primaTab && !straordTabellaId) {
+      setStraordTabellaId(primaTab);
     }
     setRateCadenzaMesi('AUTO');
+    setRatePubblicaSubito(false);
     setRateOverrideBozza(false);
     setRateMotivoOverride('');
     setRateDeliberaOverride('');
+    setStraordModalitaBollettino('SEPARATO');
+    setStraordRataTargetId(opzioniRateInBozzaPerAccorpo[0]?.value ?? '');
+
+    if (haOpzioni && opzioni?.movimento) {
+      const m = opzioni.movimento;
+      const cent = m.importo_centesimi ?? Math.round(Number(m.importo ?? 0) * 100);
+      setStraordMovimentoId(m.id);
+      setStraordTitolo((m.descrizione ?? '').trim());
+      setStraordImportoEuro((cent / 100).toFixed(2).replace('.', ','));
+      setStraordTabellaId(m.tabella_millesimale_id || primaTab);
+      setStraordDelibera(m.delibera_riferimento ?? '');
+      setStraordNumeroRate('1');
+      setStraordCadenzaMesi('AUTO');
+      setStraordPrimaScadenza(oggiIso());
+    } else if (modalitaTarget === 'STRAORDINARIA') {
+      setStraordMovimentoId('');
+      setStraordTitolo('');
+      setStraordImportoEuro('');
+      setStraordDelibera('');
+      setStraordNumeroRate('1');
+      setStraordCadenzaMesi('AUTO');
+      setStraordPrimaScadenza(oggiIso());
+    }
+
     setRateErroreForm(null);
     setModaleAttiva('emetti-rate');
   };
 
   const handleConfermaEmettiRate = async () => {
     if (operazioneInCorso || !condominio?.id || !esercizioAttivo?.id) return;
+
+    if (modalitaGenerazioneRate === 'STRAORDINARIA') {
+      const titolo = straordTitolo.trim();
+      if (titolo.length < 2) {
+        setRateErroreForm(
+          'Inserisci la descrizione della spesa straordinaria (almeno 2 caratteri).',
+        );
+        return;
+      }
+      let importoTotaleCent = 0;
+      try {
+        importoTotaleCent = euroToCents(straordImportoEuro);
+      } catch {
+        setRateErroreForm('Inserisci un importo valido in Euro (es. 1.500,00).');
+        return;
+      }
+      if (importoTotaleCent <= 0) {
+        setRateErroreForm('L’importo della spesa straordinaria deve essere maggiore di zero.');
+        return;
+      }
+
+      if (straordModalitaBollettino === 'ACCORPA_IN_RATA') {
+        const targetRataId = straordRataTargetId || opzioniRateInBozzaPerAccorpo[0]?.value || '';
+        if (!targetRataId) {
+          setRateErroreForm(
+            'Nessuna rata ordinaria in bozza disponibile per accorpare la spesa straordinaria. Scegli "Bollettini a parte".',
+          );
+          return;
+        }
+        setOperazioneInCorso(true);
+        setRateErroreForm(null);
+        try {
+          const esito = await services.contabilita.generaBollettiniSpesaStraordinaria({
+            condominioId: condominio.id,
+            esercizioId: esercizioAttivo.id,
+            titoloSpesa: titolo,
+            importoTotaleCent,
+            tabellaMillesimaleId: straordTabellaId || rateTabellaId || spesaTabellaId || null,
+            movimentoId: straordMovimentoId || null,
+            deliberaRiferimento: straordDelibera.trim() || null,
+            modalitaBollettino: 'ACCORPA_IN_RATA',
+            rataTestataTargetId: targetRataId,
+            autoreId: profilo?.id ?? null,
+          });
+          const aggiornati = esito.bollettiniAggiornati?.length ?? 0;
+          const separati = esito.bollettiniBozza.length;
+          setModaleAttiva(null);
+          setFiltroGruppoBollettini('');
+          setSchedaAttiva('bollettini');
+          toast.show({
+            tone: 'success',
+            message:
+              separati > 0
+                ? `Spesa straordinaria aggiunta a ${aggiornati} bollettini in bozza e creati ${separati} avvisi separati (es. nudo proprietario).`
+                : `Spesa straordinaria inserita in ${aggiornati} bollettini in bozza della rata selezionata.`,
+          });
+          await caricaDati(esercizioAttivo.id);
+        } catch (err) {
+          setRateErroreForm(
+            err instanceof Error
+              ? err.message
+              : 'Errore durante l’accorpamento della spesa straordinaria nella rata.',
+          );
+        } finally {
+          setOperazioneInCorso(false);
+        }
+        return;
+      }
+
+      const numRateStr = Math.max(1, Math.min(12, parseInt(straordNumeroRate, 10) || 1));
+      if (!scadenzeStraordPreview || scadenzeStraordPreview.scadenze.length !== numRateStr) {
+        setRateErroreForm('Inserisci una data di scadenza valida (gg/mm/aaaa).');
+        return;
+      }
+
+      setOperazioneInCorso(true);
+      setRateErroreForm(null);
+      try {
+        const esito = await services.contabilita.generaBollettiniSpesaStraordinaria({
+          condominioId: condominio.id,
+          esercizioId: esercizioAttivo.id,
+          titoloSpesa: titolo,
+          importoTotaleCent,
+          tabellaMillesimaleId: straordTabellaId || rateTabellaId || spesaTabellaId || null,
+          movimentoId: straordMovimentoId || null,
+          deliberaRiferimento: straordDelibera.trim() || null,
+          modalitaBollettino: 'SEPARATO',
+          scadenzeRate: scadenzeStraordPreview.scadenze,
+          pubblicaSubitoRate: ratePubblicaSubito,
+          autoreId: profilo?.id ?? null,
+        });
+
+        setModaleAttiva(null);
+        setFiltroGruppoBollettini('');
+        setSchedaAttiva('bollettini');
+        toast.show({
+          tone: 'success',
+          message: `Generati ${esito.bollettiniBozza.length} bollettini in bozza per la spesa straordinaria (${esito.rateTestata.length} ${esito.rateTestata.length === 1 ? 'rata' : 'rate'}). Ora puoi emetterli selettivamente.`,
+        });
+        await caricaDati(esercizioAttivo.id);
+      } catch (err) {
+        setRateErroreForm(
+          err instanceof Error
+            ? err.message
+            : 'Errore nella generazione dei bollettini per spesa straordinaria.',
+        );
+      } finally {
+        setOperazioneInCorso(false);
+      }
+      return;
+    }
+
     const prevId = ratePreventivoId || preventivi[0]?.id;
     if (!prevId) {
       setRateErroreForm('Crea almeno un preventivo prima di generare il piano rate.');
@@ -1656,9 +2265,11 @@ function AdminContabilitaContenuto() {
       });
 
       setModaleAttiva(null);
+      setFiltroGruppoBollettini('');
+      setSchedaAttiva('bollettini');
       toast.show({
         tone: 'success',
-        message: `Generate ${esito.rateTestata.length} rate e ${esito.bollettiniBozza.length} bollettini in bozza.`,
+        message: `Generate ${esito.rateTestata.length} rate e ${esito.bollettiniBozza.length} bollettini in bozza. Ora puoi emettere una rata alla volta.`,
       });
       await caricaDati(esercizioAttivo.id);
     } catch (err) {
@@ -1837,37 +2448,103 @@ function AdminContabilitaContenuto() {
     }
   };
 
-  const handleConfermaEmettiTuttiInBozza = async () => {
+  const apriModaleEmettiGruppo = (chiaveGruppoIniziale?: string) => {
+    if (gruppiConBozze.length === 0) {
+      toast.show({
+        tone: 'info',
+        message: 'Non ci sono bollettini in bozza pronti per l’emissione.',
+      });
+      return;
+    }
+    const targetEsplicito =
+      chiaveGruppoIniziale &&
+      gruppiConBozze.some((g) => g.chiaveGruppo === chiaveGruppoIniziale)
+        ? chiaveGruppoIniziale
+        : null;
+    const targetFiltro =
+      filtroGruppoBollettini &&
+      gruppiConBozze.some((g) => g.chiaveGruppo === filtroGruppoBollettini)
+        ? filtroGruppoBollettini
+        : null;
+    setGruppoEmissioneSelezionato(
+      targetEsplicito ?? targetFiltro ?? gruppiConBozze[0]!.chiaveGruppo,
+    );
+    setEmettiInviaEmail(true);
+    setModaleAttiva('emetti-bollettini-gruppo');
+  };
+
+  const handleConfermaEmettiBollettiniGruppo = async () => {
     if (
       operazioneInCorso ||
       !condominio?.id ||
       !profilo?.id ||
       bollettiniInBozzaOVerificati.length === 0
     ) {
-      setConfermaEmettiTuttiAperto(false);
+      setModaleAttiva(null);
       return;
     }
+    const gruppoScelto =
+      gruppoEmissioneSelezionato === '__TUTTI__'
+        ? null
+        : gruppiConBozze.find((g) => g.chiaveGruppo === gruppoEmissioneSelezionato) ?? null;
+    const targetBollettini =
+      gruppoEmissioneSelezionato === '__TUTTI__'
+        ? bollettiniInBozzaOVerificati
+        : gruppoScelto?.bollettiniInBozza ?? [];
+
+    if (targetBollettini.length === 0) {
+      setModaleAttiva(null);
+      return;
+    }
+
     setOperazioneInCorso(true);
     try {
       const esito = await services.contabilita.emettiBollettiniInBlocco({
         condominioId: condominio.id,
-        bollettinoIds: bollettiniInBozzaOVerificati.map((b) => b.id),
+        bollettinoIds: targetBollettini.map((b) => b.id),
         confermatoDa: profilo.id,
       });
-      setConfermaEmettiTuttiAperto(false);
+
+      let emailAccodate = 0;
+      if (emettiInviaEmail && esito.emessi.length > 0) {
+        for (const boll of esito.emessi) {
+          try {
+            const resEmail = await services.codaEmail.accodaEmail({
+              condominioId: condominio.id,
+              tipoEvento: 'BOLLETTINO_EMESSO',
+              riferimentoId: boll.id,
+            });
+            emailAccodate += resEmail.accodate;
+          } catch {
+            // Non blocca l'emissione contabile se un destinatario è privo di email o SMTP non pronto
+          }
+        }
+      }
+
+      setModaleAttiva(null);
+      if (
+        gruppoScelto &&
+        filtroGruppoBollettini === gruppoScelto.chiaveGruppo &&
+        esito.falliti.length === 0
+      ) {
+        setFiltroGruppoBollettini('');
+      }
+      const etichettaGruppo = gruppoScelto ? ` (${gruppoScelto.titolo})` : '';
+      const notaEmail =
+        emettiInviaEmail && emailAccodate > 0 ? ` · ${emailAccodate} email accodate.` : '';
       toast.show({
         tone: esito.falliti.length > 0 ? 'warning' : 'success',
         message:
           esito.falliti.length > 0
-            ? `Emessi ${esito.emessi.length} bollettini, ${esito.falliti.length} non elaborati.`
-            : `Emessi in blocco ${esito.emessi.length} bollettini.`,
+            ? `Emessi ${esito.emessi.length} bollettini${etichettaGruppo}, ${esito.falliti.length} non elaborati.${notaEmail}`
+            : `Emessi ${esito.emessi.length} bollettini${etichettaGruppo}.${notaEmail}`,
       });
       await caricaDati(esercizioAttivo?.id);
     } catch (err) {
-      setConfermaEmettiTuttiAperto(false);
+      setModaleAttiva(null);
       toast.show({
         tone: 'error',
-        message: err instanceof Error ? err.message : 'Errore durante l’emissione in blocco.',
+        message: err instanceof Error ? err.message : 'Errore durante l’emissione dei bollettini.',
       });
     } finally {
       setOperazioneInCorso(false);
@@ -2132,6 +2809,155 @@ function AdminContabilitaContenuto() {
     } finally {
       setOperazioneInCorso(false);
       setRicalcoloInCorso(false);
+    }
+  };
+
+  const apriModaleGeneraBollettiniConguaglio = () => {
+    if (!esercizioAttivo?.id || conguagliDebitoDaRegolare.length === 0) return;
+    setCongBollScadenza(oggiIso());
+    setCongBollTitolo(`Conguaglio Esercizio ${esercizioAttivo.anno}`);
+    setCongBollErrore(null);
+    setModaleAttiva('genera-bollettini-conguaglio');
+  };
+
+  const handleConfermaGeneraBollettiniConguaglio = async () => {
+    if (operazioneInCorso || !condominio?.id || !esercizioAttivo?.id) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(congBollScadenza)) {
+      setCongBollErrore('Inserisci una data di scadenza valida.');
+      return;
+    }
+    setOperazioneInCorso(true);
+    setCongBollErrore(null);
+    try {
+      const res = await services.contabilita.generaBollettiniConguaglio({
+        condominioId: condominio.id,
+        esercizioId: esercizioAttivo.id,
+        dataScadenza: congBollScadenza,
+        titolo: congBollTitolo.trim() || null,
+        autoreId: profilo?.id ?? null,
+      });
+      setModaleAttiva(null);
+      setFiltroGruppoBollettini('');
+      setSchedaAttiva('bollettini');
+      toast.show({
+        tone: 'success',
+        message: `Generati ${res.bollettiniBozza.length} bollettini di conguaglio in bozza. Ora puoi verificarli ed emetterli dalla scheda Bollettini.`,
+      });
+      await caricaDati(esercizioAttivo.id);
+    } catch (err) {
+      setCongBollErrore(
+        err instanceof Error ? err.message : 'Impossibile generare i bollettini di conguaglio.',
+      );
+    } finally {
+      setOperazioneInCorso(false);
+    }
+  };
+
+  const apriModaleRegolaConguaglio = (c: IConguaglioUnita) => {
+    setConguaglioDaRegolare(c);
+    setRegolaConguaglioScelta(
+      c.saldo_conguaglio_centesimi > 0 ? 'BOLLETTINO_SEPARATO' : 'COMPENSA_RATA',
+    );
+    setRegolaConguaglioScadenza(oggiIso());
+    setRegolaConguaglioEsercizioDestId(opzioniEserciziSuccessiviSelect[0]?.value ?? '');
+    setRegolaConguaglioErrore(null);
+    setModaleAttiva('regola-conguaglio');
+  };
+
+  const handleConfermaRegolaConguaglio = async () => {
+    if (operazioneInCorso || !condominio?.id || !esercizioAttivo?.id || !conguaglioDaRegolare) {
+      return;
+    }
+    const c = conguaglioDaRegolare;
+    setOperazioneInCorso(true);
+    setRegolaConguaglioErrore(null);
+    try {
+      if (regolaConguaglioScelta === 'BOLLETTINO_SEPARATO') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(regolaConguaglioScadenza)) {
+          setRegolaConguaglioErrore('Inserisci una data di scadenza valida.');
+          setOperazioneInCorso(false);
+          return;
+        }
+        const res = await services.contabilita.generaBollettiniConguaglio({
+          condominioId: condominio.id,
+          esercizioId: esercizioAttivo.id,
+          dataScadenza: regolaConguaglioScadenza,
+          conguaglioIds: [c.id],
+          autoreId: profilo?.id ?? null,
+        });
+        setModaleAttiva(null);
+        setConguaglioDaRegolare(null);
+        setFiltroGruppoBollettini('');
+        setSchedaAttiva('bollettini');
+        toast.show({
+          tone: 'success',
+          message: `Creato bollettino di conguaglio (${res.bollettiniBozza.length} avviso) pronto da emettere.`,
+        });
+      } else if (regolaConguaglioScelta === 'RIPORTO') {
+        await services.contabilita.riportaConguaglioNuovoEsercizio({
+          conguaglioId: c.id,
+          condominioId: condominio.id,
+          esercizioDestinazioneId: regolaConguaglioEsercizioDestId || null,
+          autoreId: profilo?.id ?? null,
+        });
+        setModaleAttiva(null);
+        setConguaglioDaRegolare(null);
+        toast.show({
+          tone: 'success',
+          message: 'Saldo di conguaglio riportato sul nuovo esercizio.',
+        });
+      } else if (regolaConguaglioScelta === 'COMPENSA_RATA') {
+        let primaRataSuccessivaId: string | null = null;
+        const esSucc =
+          esercizi.find((e) => e.id === regolaConguaglioEsercizioDestId) ??
+          esercizi
+            .filter((e) => e.anno > esercizioAttivo.anno)
+            .sort((a, b) => a.anno - b.anno)[0];
+        if (esSucc) {
+          const testateSucc = await services.rate.listTestate(esSucc.id);
+          const primaTestata = testateSucc.find((t) => !t.pubblicata) ?? testateSucc[0];
+          if (primaTestata) {
+            const dettSucc = await services.rate.listDettaglio(primaTestata.id);
+            const dettUnita = dettSucc.find((d) => d.unita_id === c.unita_id);
+            primaRataSuccessivaId = dettUnita?.id ?? null;
+          }
+        }
+        await services.contabilita.regolaConguaglio({
+          conguaglioId: c.id,
+          condominioId: condominio.id,
+          scelta: 'COMPENSAZIONE_PRIMA_RATA',
+          primaRataSuccessivaId,
+          autoreId: profilo?.id ?? null,
+        });
+        setModaleAttiva(null);
+        setConguaglioDaRegolare(null);
+        toast.show({
+          tone: 'success',
+          message: primaRataSuccessivaId
+            ? 'Credito compensato automaticamente sulla 1ª rata del nuovo esercizio.'
+            : 'Credito segnato come compensato su 1ª rata del nuovo esercizio.',
+        });
+      } else {
+        await services.contabilita.regolaConguaglio({
+          conguaglioId: c.id,
+          condominioId: condominio.id,
+          scelta: 'RIMBORSO',
+          autoreId: profilo?.id ?? null,
+        });
+        setModaleAttiva(null);
+        setConguaglioDaRegolare(null);
+        toast.show({
+          tone: 'success',
+          message: 'Credito di conguaglio segnato come rimborsato.',
+        });
+      }
+      await caricaDati(esercizioAttivo.id);
+    } catch (err) {
+      setRegolaConguaglioErrore(
+        err instanceof Error ? err.message : 'Errore durante la regolazione del conguaglio.',
+      );
+    } finally {
+      setOperazioneInCorso(false);
     }
   };
 
@@ -2518,19 +3344,41 @@ function AdminContabilitaContenuto() {
       {
         key: 'rata',
         header: 'Rata e Descrizione',
-        cell: (t) => (
-          <View style={styles.cellaImpilata}>
-            <Text style={styles.testoEvidenza}>
-              {t.numero_rata ? `Rata #${t.numero_rata} — ` : ''}
-              {t.descrizione}
-            </Text>
-            {t.emessa_con_override ? (
-              <Badge status="warning" label="Emessa in acconto provvisorio" />
-            ) : null}
-          </View>
-        ),
+        cell: (t) => {
+          const gest = t.gestione_id
+            ? gestioniEsercizio.find((g) => g.id === t.gestione_id)
+            : undefined;
+          const isStraord =
+            gest?.tipo === 'STRAORDINARIA' || /straordinari/i.test(t.descrizione ?? '');
+          const gruppoRata = classificazioneBollettini.gruppi.find(
+            (g) => g.rataTestataId === t.id,
+          );
+          return (
+            <View style={styles.cellaImpilata}>
+              <Text style={styles.testoEvidenza}>
+                {t.numero_rata && !/\d+ª\s*rata/i.test(t.descrizione ?? '')
+                  ? `${t.numero_rata}ª Rata — `
+                  : ''}
+                {t.descrizione}
+              </Text>
+              <View style={styles.rigaIntestazioneDoc}>
+                {isStraord ? <Badge status="warning" label="Straordinaria" /> : null}
+                {t.emessa_con_override ? (
+                  <Badge status="warning" label="Acconto provvisorio" />
+                ) : null}
+                {gruppoRata ? (
+                  <Text style={styles.testoSecondario}>
+                    {gruppoRata.bollettiniInBozza.length > 0
+                      ? `${gruppoRata.bollettiniInBozza.length} bollettini in bozza`
+                      : `${gruppoRata.bollettini.length} bollettini emessi`}
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+          );
+        },
         mobile: 'title',
-        minWidth: 220,
+        minWidth: 230,
         weight: 3,
       },
       {
@@ -2575,7 +3423,7 @@ function AdminContabilitaContenuto() {
         weight: 2,
       },
     ],
-    [rateDettagli],
+    [classificazioneBollettini.gruppi, gestioniEsercizio, rateDettagli],
   );
 
   // 3. Colonne Bollettini & Incassi
@@ -2585,32 +3433,43 @@ function AdminContabilitaContenuto() {
       {
         key: 'progressivo',
         header: 'Avviso / Scadenza',
-        cell: (b) => (
-          <View style={styles.cellaImpilata}>
-            <Text style={styles.testoEvidenza}>
-              Avviso #{b.numero_progressivo}/{b.anno}
-            </Text>
-            <Text style={styles.testoSecondario}>
-              Scad. {formattaDataItaliana(b.data_scadenza)}
-            </Text>
-          </View>
-        ),
+        cell: (b) => {
+          const classif = classificazioneBollettini.perBollettino.get(b.id);
+          return (
+            <View style={styles.cellaImpilata}>
+              <Text style={styles.testoEvidenza}>
+                Avviso #{b.numero_progressivo}/{b.anno}
+              </Text>
+              <Text style={styles.testoSecondario}>
+                Scad. {formattaDataItaliana(b.data_scadenza)}
+              </Text>
+              {classif?.tipo === 'STRAORDINARIA' ? (
+                <Badge status="warning" label="Straordinaria" />
+              ) : classif?.contieneStraordinaria ? (
+                <Badge status="warning" label="+ Straordinaria" />
+              ) : null}
+            </View>
+          );
+        },
         mobile: 'title',
-        minWidth: 150,
+        minWidth: 160,
         weight: 2,
       },
       {
         key: 'destinatario',
-        header: 'Destinatario e Causale',
-        cell: (b) => (
-          <View style={styles.cellaImpilata}>
-            <Text style={styles.testoPrimario}>{risolviDestinatarioBollettino(b)}</Text>
-            <Text style={styles.testoSecondario}>
-              {b.causale_versamento ?? 'Quota condominiale ordinaria'}
-            </Text>
-          </View>
-        ),
-        minWidth: 230,
+        header: 'Destinatario e Rata / Spesa',
+        cell: (b) => {
+          const classif = classificazioneBollettini.perBollettino.get(b.id);
+          return (
+            <View style={styles.cellaImpilata}>
+              <Text style={styles.testoPrimario}>{risolviDestinatarioBollettino(b)}</Text>
+              <Text style={styles.testoSecondario}>
+                {classif?.titolo || b.causale_versamento || 'Quota condominiale ordinaria'}
+              </Text>
+            </View>
+          );
+        },
+        minWidth: 240,
         weight: 3,
       },
       {
@@ -2647,7 +3506,7 @@ function AdminContabilitaContenuto() {
         weight: 2,
       },
     ];
-  }, [risolviDestinatarioBollettino]);
+  }, [classificazioneBollettini.perBollettino, risolviDestinatarioBollettino]);
 
   // 4. Colonne Morosità & Recupero (Scadenziario art. 1129 + Debitori art. 63 disp. att. c.c.)
   const colonneScadenziario: readonly DataColumn<VoceScadenziarioRecuperoRow>[] = useMemo(
@@ -2885,7 +3744,9 @@ function AdminContabilitaContenuto() {
             }
             label={
               c.modalita_regolazione === 'COMPENSATO_RATA'
-                ? 'Compensato su 1ª rata'
+                ? c.saldo_conguaglio_centesimi > 0
+                  ? 'Bollettino conguaglio'
+                  : 'Compensato su 1ª rata'
                 : c.modalita_regolazione === 'RIMBORSATO'
                   ? 'Rimborsato'
                   : c.modalita_regolazione === 'RIPORTATO_NUOVO_ESERCIZIO'
@@ -2905,16 +3766,12 @@ function AdminContabilitaContenuto() {
   );
 
   // ============================================================================
-  // DEFINIZIONE DELLE 5 SCHEDE (TABS)
+  // DEFINIZIONE DELLE 5 SEZIONI OPERATIVE
   // ============================================================================
 
-  const schedeContabilita: readonly TabItem[] = useMemo(
-    () => [
-      {
-        key: 'registro',
-        label: 'Registro',
-        icon: 'file-text',
-        content: (
+  const contenutiSezioni: Record<Exclude<TabKey, 'panoramica'>, React.ReactNode> = useMemo(
+    () => ({
+      registro: (
           <Card
             title="Registro Cronologico di Contabilità (Art. 1130 n. 7 c.c.)"
             action={{
@@ -2990,13 +3847,8 @@ function AdminContabilitaContenuto() {
               }}
             />
           </Card>
-        ),
-      },
-      {
-        key: 'preventivi',
-        label: 'Preventivi e Rate',
-        icon: 'calculator',
-        content: (
+      ),
+      preventivi: (
           <View style={styles.sezioneImpilata}>
             <Card
               title="Preventivi di Spesa e Versioni"
@@ -3027,9 +3879,9 @@ function AdminContabilitaContenuto() {
             <Card
               title="Piano Rate e Scadenze"
               action={{
-                label: 'Emetti rate',
+                label: 'Genera rate / straordinaria',
                 icon: 'calendar-plus',
-                onPress: apriModaleEmettiRate,
+                onPress: () => apriModaleEmettiRate(),
               }}
             >
               <ResponsiveDataView<IRataTestata>
@@ -3050,13 +3902,8 @@ function AdminContabilitaContenuto() {
               />
             </Card>
           </View>
-        ),
-      },
-      {
-        key: 'bollettini',
-        label: 'Bollettini e Incassi',
-        icon: 'receipt',
-        content: (
+      ),
+      bollettini: (
           <Card
             title="Bollettini di Pagamento e Riconciliazione Incassi"
             action={{
@@ -3066,6 +3913,14 @@ function AdminContabilitaContenuto() {
             }}
           >
             <View style={styles.barraFiltri}>
+              {classificazioneBollettini.gruppi.length > 0 ? (
+                <Select
+                  label="Filtra per rata o spesa straordinaria"
+                  options={opzioniGruppiBollettiniSelect}
+                  value={filtroGruppoBollettini}
+                  onChange={setFiltroGruppoBollettini}
+                />
+              ) : null}
               <View style={styles.barraAzioniLista}>
                 <View style={styles.campoRicercaFlessibile}>
                   <SearchBar
@@ -3075,12 +3930,28 @@ function AdminContabilitaContenuto() {
                     onChangeText={setRicercaBollettini}
                   />
                 </View>
+                <Button
+                  variant="secondary"
+                  icon="calendar-plus"
+                  label="Genera bollettini"
+                  onPress={() => apriModaleEmettiRate()}
+                />
                 {bollettiniInBozzaOVerificati.length > 0 ? (
                   <Button
                     variant="primary"
                     icon="check"
-                    label={`Emetti tutte le bozze (${bollettiniInBozzaOVerificati.length})`}
-                    onPress={() => setConfermaEmettiTuttiAperto(true)}
+                    label={
+                      gruppoFiltroSelezionato && gruppoFiltroSelezionato.bollettiniInBozza.length > 0
+                        ? `Emetti ${gruppoFiltroSelezionato.titolo} (${gruppoFiltroSelezionato.bollettiniInBozza.length})`
+                        : `Emetti bollettini (${bollettiniInBozzaOVerificati.length} bozze)`
+                    }
+                    onPress={() =>
+                      apriModaleEmettiGruppo(
+                        gruppoFiltroSelezionato && gruppoFiltroSelezionato.bollettiniInBozza.length > 0
+                          ? gruppoFiltroSelezionato.chiaveGruppo
+                          : undefined,
+                      )
+                    }
                   />
                 ) : null}
                 <Button
@@ -3091,7 +3962,7 @@ function AdminContabilitaContenuto() {
                 />
               </View>
               <FilterChips
-                label="Filtra bollettini per stato"
+                label="Filtra bollettini per tipologia e stato"
                 allLabel="Tutti gli avvisi"
                 multiple
                 options={OPZIONI_FILTRO_BOLLETTINI}
@@ -3116,13 +3987,8 @@ function AdminContabilitaContenuto() {
               }}
             />
           </Card>
-        ),
-      },
-      {
-        key: 'morosita',
-        label: 'Morosità',
-        icon: 'alert-triangle',
-        content: (
+      ),
+      morosita: (
           <View style={styles.sezioneImpilata}>
             {kpiContabili.alertCritici180gg > 0 ? (
               <Alert
@@ -3188,13 +4054,8 @@ function AdminContabilitaContenuto() {
               />
             </Card>
           </View>
-        ),
-      },
-      {
-        key: 'rendiconto',
-        label: 'Rendiconto',
-        icon: 'check-square',
-        content: (
+      ),
+      rendiconto: (
           <View style={styles.sezioneImpilata}>
             <Card
               title="Fascicolo del Rendiconto Condominiale (Art. 1130-bis c.c.)"
@@ -3352,7 +4213,18 @@ function AdminContabilitaContenuto() {
               )}
             </Card>
 
-            <Card title="Prospetto Conguagli per Unità Immobiliare">
+            <Card
+              title="Prospetto Conguagli per Unità Immobiliare"
+              action={
+                conguagliDebitoDaRegolare.length > 0
+                  ? {
+                      label: `Bollettini conguaglio (${conguagliDebitoDaRegolare.length})`,
+                      icon: 'receipt',
+                      onPress: apriModaleGeneraBollettiniConguaglio,
+                    }
+                  : undefined
+              }
+            >
               <ResponsiveDataView<IConguaglioUnita>
                 label="Prospetto conguagli per unità immobiliare"
                 columns={colonneConguagli}
@@ -3377,14 +4249,14 @@ function AdminContabilitaContenuto() {
               />
             </Card>
           </View>
-        ),
-      },
-    ],
+      ),
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       analisiMorosita?.perSoggetto,
       bollettiniFiltrati,
       bollettiniInBozzaOVerificati.length,
+      classificazioneBollettini.gruppi.length,
       colonneBollettini,
       colonneConguagli,
       colonneDebitori,
@@ -3393,14 +4265,18 @@ function AdminContabilitaContenuto() {
       colonneRegistro,
       colonneScadenziario,
       conguagli,
+      conguagliDebitoDaRegolare.length,
       filtroChipRegistro,
       filtroDataA,
       filtroDataDa,
+      filtroGruppoBollettini,
       filtroStatoBollettini,
       fondi,
+      gruppoFiltroSelezionato,
       kpiContabili,
       mappaUnitaLabel,
       notaSinteticaInput,
+      opzioniGruppiBollettiniSelect,
       opzioniUnitaEstrattoPdf,
       pdfOperazioneInCorso,
       pdfUnitaSelezionataId,
@@ -3421,7 +4297,7 @@ function AdminContabilitaContenuto() {
     titolo: string;
     descrizione: string;
     campi: { etichetta: string; valore: string }[];
-    azioni: { label: string; icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link' | 'file-text' | 'lock' | 'download'; onPress: () => void | Promise<unknown> }[];
+    azioni: { label: string; icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link' | 'file-text' | 'lock' | 'download' | 'receipt'; onPress: () => void | Promise<unknown> }[];
   } => {
     const vuoto = { titolo: 'Dettaglio', descrizione: '', campi: [], azioni: [] };
     if (!dettaglio) return vuoto;
@@ -3435,7 +4311,7 @@ function AdminContabilitaContenuto() {
         const cent = m.importo_centesimi ?? Math.round(Number(m.importo ?? 0) * 100);
         const azioni: {
           label: string;
-          icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link';
+          icon: 'rotate-ccw' | 'check' | 'alert-triangle' | 'pencil' | 'mail' | 'external-link' | 'receipt';
           onPress: () => void | Promise<unknown>;
         }[] = [];
         if (m.doc_allegato_id) {
@@ -3443,6 +4319,20 @@ function AdminContabilitaContenuto() {
             label: 'Apri giustificativo',
             icon: 'external-link',
             onPress: () => apriGiustificativoMovimento(m.doc_allegato_id as string),
+          });
+        }
+        if (
+          m.segno === '-' &&
+          !m.storno_di_id &&
+          m.stato_spesa !== 'STORNATA' &&
+          m.tag_spesa === 'STRAORDINARIA'
+        ) {
+          azioni.push({
+            label: 'Genera bollettini',
+            icon: 'receipt',
+            onPress: chiudiEEsegui(() =>
+              apriModaleEmettiRate({ modalita: 'STRAORDINARIA', movimento: m }),
+            ),
           });
         }
         if (!m.storno_di_id && m.stato_spesa !== 'STORNATA') {
@@ -3505,7 +4395,15 @@ function AdminContabilitaContenuto() {
                     onPress: () => apriModaleApprovaPreventivo(p),
                   },
                 ]
-              : [],
+              : p.stato === 'APPROVATO'
+                ? [
+                    {
+                      label: `Crea variazione (v.${p.versione + 1})`,
+                      icon: 'pencil',
+                      onPress: chiudiEEsegui(() => apriModaleVariazionePreventivo(p)),
+                    },
+                  ]
+                : [],
         };
       }
       case 'rata': {
@@ -3517,19 +4415,44 @@ function AdminContabilitaContenuto() {
               acc + (d.importo_dovuto_centesimi ?? Math.round(Number(d.importo_dovuto ?? 0) * 100)),
             0,
           );
+        const gruppoRata = classificazioneBollettini.gruppi.find(
+          (g) => g.rataTestataId === t.id,
+        );
         return {
-          titolo: t.numero_rata ? `Rata #${t.numero_rata}` : 'Rata',
+          titolo: t.numero_rata ? `${t.numero_rata}ª Rata` : 'Rata',
           descrizione: t.descrizione,
           campi: [
             { etichetta: 'Scadenza', valore: formattaDataItaliana(t.data_scadenza) },
-            { etichetta: 'Stato', valore: t.pubblicata ? 'Pubblicata' : 'In bozza' },
+            { etichetta: 'Stato', valore: t.pubblicata ? 'Pubblicata ai condòmini' : 'In bozza' },
             { etichetta: 'Importo rata', valore: formattaCentsItaliano(cent, true) },
             {
-              etichetta: 'Emissione',
-              valore: t.emessa_con_override ? 'In acconto provvisorio' : 'Ordinaria',
+              etichetta: 'Tipologia',
+              valore:
+                gruppoRata?.tipo === 'STRAORDINARIA' || /straordinari/i.test(t.descrizione ?? '')
+                  ? 'Spesa Straordinaria'
+                  : t.emessa_con_override
+                    ? 'Ordinaria (in acconto provvisorio)'
+                    : 'Ordinaria',
             },
+            ...(gruppoRata
+              ? [
+                  {
+                    etichetta: 'Bollettini collegati',
+                    valore: `${gruppoRata.bollettini.length} totali (${gruppoRata.bollettiniInBozza.length} in bozza)`,
+                  },
+                ]
+              : []),
           ],
-          azioni: [],
+          azioni:
+            gruppoRata && gruppoRata.bollettiniInBozza.length > 0
+              ? [
+                  {
+                    label: `Emetti bollettini di questa rata (${gruppoRata.bollettiniInBozza.length})`,
+                    icon: 'check',
+                    onPress: chiudiEEsegui(() => apriModaleEmettiGruppo(gruppoRata.chiaveGruppo)),
+                  },
+                ]
+              : [],
         };
       }
       case 'recupero': {
@@ -3632,6 +4555,16 @@ function AdminContabilitaContenuto() {
             },
           ],
           azioni: [
+            ...((!c.modalita_regolazione || c.modalita_regolazione === 'DA_REGOLARE') &&
+            c.saldo_conguaglio_centesimi !== 0
+              ? [
+                  {
+                    label: 'Regola conguaglio',
+                    icon: 'check' as const,
+                    onPress: chiudiEEsegui(() => apriModaleRegolaConguaglio(c)),
+                  },
+                ]
+              : []),
             {
               label: 'Esporta PDF condòmino',
               icon: 'file-text',
@@ -3701,6 +4634,116 @@ function AdminContabilitaContenuto() {
     [bollettini, conguagli.length, esercizioAttivo?.riepilogo_finanziario_json, preventivi, rateTestate.length, registro],
   );
 
+  const sezioniAccessoRapido: readonly {
+    key: Exclude<TabKey, 'panoramica'>;
+    titolo: string;
+    dettaglio: string;
+    icon: IconName;
+    tileBg: string;
+    tileFg: string;
+  }[] = useMemo(
+    () => [
+      {
+        key: 'preventivi',
+        titolo: 'Preventivi e Rate',
+        dettaglio: `${preventivi.length} preventivi · ${rateTestate.length} rate pianificate`,
+        icon: 'calculator',
+        tileBg: colors.tile.navy.background,
+        tileFg: colors.tile.navy.foreground,
+      },
+      {
+        key: 'bollettini',
+        titolo: 'Bollettini e Incassi',
+        dettaglio:
+          bollettiniBozzaCount > 0
+            ? `${bollettiniBozzaCount} bozze da emettere · ${bollettini.length} totali`
+            : `${bollettini.length} avvisi totali`,
+        icon: 'receipt',
+        tileBg: colors.tile.blue.background,
+        tileFg: colors.tile.blue.foreground,
+      },
+      {
+        key: 'registro',
+        titolo: 'Registro Spese',
+        dettaglio: `${registro.length} movimenti contabili registrati`,
+        icon: 'file-text',
+        tileBg: colors.tile.teal.background,
+        tileFg: colors.tile.teal.foreground,
+      },
+      {
+        key: 'morosita',
+        titolo: 'Morosità',
+        dettaglio:
+          kpiContabili.numeroMorosi > 0
+            ? `${kpiContabili.numeroMorosi} morosi · Scaduto ${formattaCentsItaliano(kpiContabili.morositaScadutaCent, true)}`
+            : 'Nessuna morosità scaduta',
+        icon: 'alert-triangle',
+        tileBg: kpiContabili.numeroMorosi > 0 ? colors.semantic.error.background : colors.tile.navy.background,
+        tileFg: kpiContabili.numeroMorosi > 0 ? colors.semantic.error.foreground : colors.tile.navy.foreground,
+      },
+      {
+        key: 'rendiconto',
+        titolo: 'Rendiconto',
+        dettaglio:
+          conguagliDebitoDaRegolare.length > 0
+            ? `${conguagli.length} conguagli · ${conguagliDebitoDaRegolare.length} a debito da regolare`
+            : `${conguagli.length} conguagli calcolati`,
+        icon: 'check-square',
+        tileBg: colors.tile.violet.background,
+        tileFg: colors.tile.violet.foreground,
+      },
+    ],
+    [
+      bollettini.length,
+      bollettiniBozzaCount,
+      conguagli.length,
+      conguagliDebitoDaRegolare.length,
+      kpiContabili.morositaScadutaCent,
+      kpiContabili.numeroMorosi,
+      preventivi.length,
+      rateTestate.length,
+      registro.length,
+    ],
+  );
+
+  const selettoreEsercizioControlli = (
+    <View style={styles.rigaEsercizio}>
+      <View style={styles.badgeIconaTitolo}>
+        <Icon name="calculator" size="action" color={colors.brand.navy} />
+        <View style={styles.testoEsercizioBox}>
+          <View style={styles.rigaTitoloEsercizio}>
+            <Text style={styles.testoEvidenza}>Esercizio {esercizioAttivo?.anno ?? ''}</Text>
+            <Badge status={statoEsBadge.status} label={statoEsBadge.label} />
+          </View>
+          <Text style={styles.testoSecondario}>
+            {esercizioAttivo
+              ? `${formattaDataItaliana(esercizioAttivo.data_inizio)} — ${formattaDataItaliana(esercizioAttivo.data_fine)}`
+              : 'Non configurato'}
+          </Text>
+        </View>
+      </View>
+      <View style={styles.selettoreEsercizioControlli}>
+        <View style={styles.selettoreEsercizioInput}>
+          <Select
+            label="Anno contabile"
+            options={opzioniEsercizi}
+            value={esercizioAttivo?.id ?? ''}
+            onChange={(val) => {
+              setEsercizioSelezionatoId(val);
+              void caricaDati(val);
+            }}
+          />
+        </View>
+        <Button
+          variant="secondary"
+          icon="plus"
+          label="Nuovo esercizio"
+          onPress={apriModaleApriEsercizio}
+        />
+      </View>
+    </View>
+  );
+
   return (
     <View style={styles.pagina}>
       {registroEspanso ? (
@@ -3717,21 +4760,20 @@ function AdminContabilitaContenuto() {
         />
       ) : (
       <>
-      {/* 1. PageHeader istituzionale */}
+      {/* 1. PageHeader istituzionale della sezione attiva */}
       <PageHeader
         breadcrumbs={breadcrumbs}
-        title="Contabilità e Bilanci"
+        onBack={isMobile ? tornaAlGestionale : undefined}
+        title={metaSezione.titolo}
         subtitle={
-          condominio
-            ? `${condominio.nome} — Visione unica su cassa, rate, spese, morosità e rendiconto.`
-            : 'Gestione patrimoniale, registro cronologico, bollettini e rendiconto.'
+          condominio ? `${condominio.nome} — ${metaSezione.sottotitolo}` : metaSezione.sottotitolo
         }
         secondaryAction={
           esercizioAttivo
             ? {
-                label: 'Emetti rate',
+                label: 'Genera rate / bollettini',
                 icon: 'calculator',
-                onPress: apriModaleEmettiRate,
+                onPress: () => apriModaleEmettiRate(),
               }
             : undefined
         }
@@ -3750,177 +4792,6 @@ function AdminContabilitaContenuto() {
         }
       />
 
-      {/* Barra compatta Esercizio Contabile + Percorso guidato */}
-      {opzioniEsercizi.length > 0 ? (
-        <Card style={styles.cardSelettoreEsercizio}>
-          <View style={styles.rigaEsercizio}>
-            <View style={styles.badgeIconaTitolo}>
-              <Icon name="calculator" size="action" color={colors.brand.navy} />
-              <View style={styles.testoEsercizioBox}>
-                <View style={styles.rigaTitoloEsercizio}>
-                  <Text style={styles.testoEvidenza}>
-                    Esercizio {esercizioAttivo?.anno ?? ''}
-                  </Text>
-                  <Badge status={statoEsBadge.status} label={statoEsBadge.label} />
-                </View>
-                <Text style={styles.testoSecondario}>
-                  {esercizioAttivo
-                    ? `${formattaDataItaliana(esercizioAttivo.data_inizio)} — ${formattaDataItaliana(esercizioAttivo.data_fine)}`
-                    : 'Non configurato'}
-                </Text>
-              </View>
-            </View>
-            <View style={styles.selettoreEsercizioControlli}>
-              <View style={styles.selettoreEsercizioInput}>
-                <Select
-                  label="Anno contabile"
-                  options={opzioniEsercizi}
-                  value={esercizioAttivo?.id ?? ''}
-                  onChange={(val) => {
-                    setEsercizioSelezionatoId(val);
-                    void caricaDati(val);
-                  }}
-                />
-              </View>
-              <Button
-                variant="secondary"
-                icon="plus"
-                label="Nuovo esercizio"
-                onPress={apriModaleApriEsercizio}
-              />
-            </View>
-          </View>
-
-          <View style={styles.barraStepper}>
-            {passiEsercizio.map((passo) => (
-              <Pressable
-                key={passo.key}
-                accessibilityRole="button"
-                accessibilityLabel={`${passo.label}: ${passo.fatto ? 'completato' : 'da completare'}`}
-                onPress={passo.onPress}
-                style={({ pressed }) => [
-                  styles.pillPasso,
-                  passo.fatto && styles.pillPassoFatto,
-                  pressed && styles.pillPassoPressed,
-                ]}
-              >
-                <Icon
-                  name={passo.fatto ? 'circle-check' : 'clock'}
-                  size="indicator"
-                  color={passo.fatto ? colors.semantic.success.foreground : colors.text.secondary}
-                />
-                <Text
-                  style={[styles.pillPassoTesto, passo.fatto && styles.pillPassoTestoFatto]}
-                  numberOfLines={1}
-                >
-                  {passo.label}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </Card>
-      ) : !caricamento ? (
-        <Card style={styles.cardSelettoreEsercizio}>
-          <EmptyState
-            icon="calculator"
-            title="Nessun esercizio contabile aperto"
-            description="Apri il primo esercizio annuale per questo condominio per registrare spese, creare preventivi, generare rate ed emettere bollettini."
-            action={{
-              label: 'Apri esercizio contabile',
-              onPress: apriModaleApriEsercizio,
-            }}
-          />
-        </Card>
-      ) : null}
-
-      {/* 2. Striscia compatta a 4 KPI: 1 riga su Desktop, 2x2 su Tablet/Mobile */}
-      <View style={kpiInUnaRiga ? styles.grigliaStatDesktop : styles.grigliaStatMobile}>
-        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
-          <View style={styles.kpiHeader}>
-            <View style={[styles.kpiIconBox, styles.kpiIconNavy]}>
-              <Icon name="wallet" size="indicator" color={colors.surface} />
-            </View>
-            <Text style={styles.kpiTitolo} numberOfLines={2}>
-              Saldo di Cassa
-            </Text>
-          </View>
-          <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
-            {caricamento ? '—' : formattaCentsItaliano(kpiContabili.saldoCassaCent, true)}
-          </Text>
-          <Text style={styles.kpiSub} numberOfLines={2}>
-            +{formattaCentsItaliano(kpiContabili.totaleEntrateCent, true)} · -
-            {formattaCentsItaliano(kpiContabili.totaleUsciteCent, true)}
-          </Text>
-        </View>
-
-        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
-          <View style={styles.kpiHeader}>
-            <View style={[styles.kpiIconBox, styles.kpiIconTeal]}>
-              <Icon name="badge-percent" size="indicator" color={colors.surface} />
-            </View>
-            <Text style={styles.kpiTitolo} numberOfLines={2}>
-              Riscossione Rate
-            </Text>
-          </View>
-          <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
-            {caricamento ? '—' : `${kpiContabili.percRiscossione}%`}
-          </Text>
-          <Text style={styles.kpiSub} numberOfLines={2}>
-            Incassati {formattaCentsItaliano(kpiContabili.totaleIncassatoRateCent, true)} su{' '}
-            {formattaCentsItaliano(kpiContabili.totaleDovutoRateCent, true)}
-          </Text>
-        </View>
-
-        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
-          <View style={styles.kpiHeader}>
-            <View
-              style={[
-                styles.kpiIconBox,
-                kpiContabili.morositaScadutaCent > 0 ? styles.kpiIconError : styles.kpiIconNavy,
-              ]}
-            >
-              <Icon name="alert-triangle" size="indicator" color={colors.surface} />
-            </View>
-            <Text style={styles.kpiTitolo} numberOfLines={2}>
-              Da Incassare
-            </Text>
-          </View>
-          <Text
-            style={[
-              styles.kpiValore,
-              tabularNumbers,
-              kpiContabili.morositaScadutaCent > 0 && styles.importoUscita,
-            ]}
-            numberOfLines={1}
-          >
-            {caricamento ? '—' : formattaCentsItaliano(kpiContabili.totaleDaIncassareCent, true)}
-          </Text>
-          <Text style={styles.kpiSub} numberOfLines={2}>
-            {kpiContabili.morositaScadutaCent > 0
-              ? `Scaduto ${formattaCentsItaliano(kpiContabili.morositaScadutaCent, true)} (${kpiContabili.numeroMorosi} morosi)`
-              : 'Nessuna quota scaduta'}
-          </Text>
-        </View>
-
-        <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
-          <View style={styles.kpiHeader}>
-            <View style={[styles.kpiIconBox, styles.kpiIconViolet]}>
-              <Icon name="piggy-bank" size="indicator" color={colors.surface} />
-            </View>
-            <Text style={styles.kpiTitolo} numberOfLines={2}>
-              Fondi Accantonati
-            </Text>
-          </View>
-          <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
-            {caricamento ? '—' : formattaCentsItaliano(kpiContabili.totaleFondiCent, true)}
-          </Text>
-          <Text style={styles.kpiSub} numberOfLines={2}>
-            {kpiContabili.numeroFondiAttivi} fondi attivi
-          </Text>
-        </View>
-      </View>
-
-      {/* 3. Barra di navigazione a Schede (Tabs) e contenuto */}
       {caricamento ? (
         <LoadingState message="Caricamento registro contabile, bollettini e bilanci in corso..." />
       ) : erroreCaricamento ? (
@@ -3934,13 +4805,173 @@ function AdminContabilitaContenuto() {
             onPress: () => void caricaDati(esercizioAttivo?.id),
           }}
         />
+      ) : opzioniEsercizi.length === 0 ? (
+        <Card style={styles.cardSelettoreEsercizio}>
+          <EmptyState
+            icon="calculator"
+            title="Nessun esercizio contabile aperto"
+            description="Apri il primo esercizio annuale per questo condominio per registrare spese, creare preventivi, generare rate ed emettere bollettini."
+            action={{
+              label: 'Apri esercizio contabile',
+              onPress: apriModaleApriEsercizio,
+            }}
+          />
+        </Card>
+      ) : schedaAttiva === 'panoramica' ? (
+        <>
+          <Card style={styles.cardSelettoreEsercizio}>
+            {selettoreEsercizioControlli}
+
+            <View style={styles.barraStepper}>
+              {passiEsercizio.map((passo) => (
+                <Pressable
+                  key={passo.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${passo.label}: ${passo.fatto ? 'completato' : 'da completare'}`}
+                  onPress={passo.onPress}
+                  style={({ pressed }) => [
+                    styles.pillPasso,
+                    passo.fatto && styles.pillPassoFatto,
+                    pressed && styles.pillPassoPressed,
+                  ]}
+                >
+                  <Icon
+                    name={passo.fatto ? 'circle-check' : 'clock'}
+                    size="indicator"
+                    color={passo.fatto ? colors.semantic.success.foreground : colors.text.secondary}
+                  />
+                  <Text
+                    style={[styles.pillPassoTesto, passo.fatto && styles.pillPassoTestoFatto]}
+                    numberOfLines={1}
+                  >
+                    {passo.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </Card>
+
+          <View style={kpiInUnaRiga ? styles.grigliaStatDesktop : styles.grigliaStatMobile}>
+            <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+              <View style={styles.kpiHeader}>
+                <View style={[styles.kpiIconBox, styles.kpiIconNavy]}>
+                  <Icon name="wallet" size="indicator" color={colors.surface} />
+                </View>
+                <Text style={styles.kpiTitolo} numberOfLines={2}>
+                  Saldo di Cassa
+                </Text>
+              </View>
+              <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
+                {formattaCentsItaliano(kpiContabili.saldoCassaCent, true)}
+              </Text>
+              <Text style={styles.kpiSub} numberOfLines={2}>
+                +{formattaCentsItaliano(kpiContabili.totaleEntrateCent, true)} · -
+                {formattaCentsItaliano(kpiContabili.totaleUsciteCent, true)}
+              </Text>
+            </View>
+
+            <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+              <View style={styles.kpiHeader}>
+                <View style={[styles.kpiIconBox, styles.kpiIconTeal]}>
+                  <Icon name="badge-percent" size="indicator" color={colors.surface} />
+                </View>
+                <Text style={styles.kpiTitolo} numberOfLines={2}>
+                  Riscossione Rate
+                </Text>
+              </View>
+              <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
+                {`${kpiContabili.percRiscossione}%`}
+              </Text>
+              <Text style={styles.kpiSub} numberOfLines={2}>
+                Incassati {formattaCentsItaliano(kpiContabili.totaleIncassatoRateCent, true)} su{' '}
+                {formattaCentsItaliano(kpiContabili.totaleDovutoRateCent, true)}
+              </Text>
+            </View>
+
+            <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+              <View style={styles.kpiHeader}>
+                <View
+                  style={[
+                    styles.kpiIconBox,
+                    kpiContabili.morositaScadutaCent > 0 ? styles.kpiIconError : styles.kpiIconNavy,
+                  ]}
+                >
+                  <Icon name="alert-triangle" size="indicator" color={colors.surface} />
+                </View>
+                <Text style={styles.kpiTitolo} numberOfLines={2}>
+                  Da Incassare
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.kpiValore,
+                  tabularNumbers,
+                  kpiContabili.morositaScadutaCent > 0 && styles.importoUscita,
+                ]}
+                numberOfLines={1}
+              >
+                {formattaCentsItaliano(kpiContabili.totaleDaIncassareCent, true)}
+              </Text>
+              <Text style={styles.kpiSub} numberOfLines={2}>
+                {kpiContabili.morositaScadutaCent > 0
+                  ? `Scaduto ${formattaCentsItaliano(kpiContabili.morositaScadutaCent, true)} (${kpiContabili.numeroMorosi} morosi)`
+                  : 'Nessuna quota scaduta'}
+              </Text>
+            </View>
+
+            <View style={kpiInUnaRiga ? styles.kpiCardDesktop : styles.kpiCardMobile}>
+              <View style={styles.kpiHeader}>
+                <View style={[styles.kpiIconBox, styles.kpiIconViolet]}>
+                  <Icon name="piggy-bank" size="indicator" color={colors.surface} />
+                </View>
+                <Text style={styles.kpiTitolo} numberOfLines={2}>
+                  Fondi Accantonati
+                </Text>
+              </View>
+              <Text style={[styles.kpiValore, tabularNumbers]} numberOfLines={1}>
+                {formattaCentsItaliano(kpiContabili.totaleFondiCent, true)}
+              </Text>
+              <Text style={styles.kpiSub} numberOfLines={2}>
+                {kpiContabili.numeroFondiAttivi} fondi attivi
+              </Text>
+            </View>
+          </View>
+
+          <Card title="Accesso rapido alle sezioni">
+            <View style={styles.sezioniRapideGriglia}>
+              {sezioniAccessoRapido.map((sez) => (
+                <Pressable
+                  key={sez.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Apri sezione ${sez.titolo}`}
+                  onPress={() => setSchedaAttiva(sez.key)}
+                  style={({ hovered, pressed }) => [
+                    styles.tileSezioneRapida,
+                    (hovered || pressed) && styles.tileSezioneRapidaHover,
+                  ]}
+                >
+                  <View style={[styles.tileSezioneIcona, { backgroundColor: sez.tileBg }]}>
+                    <Icon name={sez.icon} size="action" color={sez.tileFg} />
+                  </View>
+                  <View style={styles.tileSezioneTesto}>
+                    <Text style={styles.testoEvidenza} numberOfLines={1}>
+                      {sez.titolo}
+                    </Text>
+                    <Text style={styles.testoSecondario} numberOfLines={2}>
+                      {sez.dettaglio}
+                    </Text>
+                  </View>
+                  <Icon name="chevron-right" size="action" color={colors.text.muted} />
+                </Pressable>
+              ))}
+            </View>
+          </Card>
+        </>
       ) : (
-        <Tabs
-          label="Sezioni di Contabilità e Bilanci"
-          tabs={schedeContabilita}
-          value={schedaAttiva}
-          onChange={(k) => setSchedaAttiva(k as TabKey)}
-        />
+        <>
+          <Card style={styles.cardSelettoreEsercizio}>{selettoreEsercizioControlli}</Card>
+          {contenutiSezioni[schedaAttiva]}
+        </>
       )}
       </>
       )}
@@ -4376,9 +5407,20 @@ function AdminContabilitaContenuto() {
        * ==================================================================== */}
       <Modal
         visible={modaleAttiva === 'nuovo-preventivo'}
-        onClose={() => setModaleAttiva(null)}
-        title="Nuovo preventivo"
-        description="Definisci le voci di spesa previsionali dell'esercizio e la relativa tabella di riparto."
+        onClose={() => {
+          setModaleAttiva(null);
+          setPreventivoBaseVariazione(null);
+        }}
+        title={
+          preventivoBaseVariazione
+            ? `Variazione preventivo (v.${preventivoBaseVariazione.versione + 1})`
+            : 'Nuovo preventivo'
+        }
+        description={
+          preventivoBaseVariazione
+            ? `Crea una nuova versione aggiornata a partire dal preventivo v.${preventivoBaseVariazione.versione} senza alterarne lo storico.`
+            : "Definisci le voci di spesa previsionali dell'esercizio e la relativa tabella di riparto."
+        }
         dismissible={!operazioneInCorso}
         maxWidth={680}
         actions={
@@ -4386,12 +5428,19 @@ function AdminContabilitaContenuto() {
             <Button
               variant="secondary"
               label="Annulla"
-              onPress={() => setModaleAttiva(null)}
+              onPress={() => {
+                setModaleAttiva(null);
+                setPreventivoBaseVariazione(null);
+              }}
               disabled={operazioneInCorso}
             />
             <Button
               variant="primary"
-              label="Salva preventivo in bozza"
+              label={
+                preventivoBaseVariazione
+                  ? `Salva variazione v.${preventivoBaseVariazione.versione + 1}`
+                  : 'Salva preventivo in bozza'
+              }
               icon="check"
               onPress={() => handleConfermaNuovoPreventivo()}
               loading={operazioneInCorso}
@@ -4584,13 +5633,21 @@ function AdminContabilitaContenuto() {
       </Modal>
 
       {/* ====================================================================
-       * MODALE SUPPORTO: "Emetti rate" (B-17 con tabella e cadenza esplicita)
+       * MODALE SUPPORTO: "Genera rate o spesa straordinaria"
        * ==================================================================== */}
       <Modal
         visible={modaleAttiva === 'emetti-rate'}
         onClose={() => setModaleAttiva(null)}
-        title="Emetti piano rate e bollettini"
-        description="Ripartisci il preventivo in scadenze periodiche con quadratura al centesimo e genera i bollettini."
+        title={
+          modalitaGenerazioneRate === 'STRAORDINARIA'
+            ? 'Genera bollettini per Spesa Straordinaria'
+            : 'Genera piano rate e bollettini'
+        }
+        description={
+          modalitaGenerazioneRate === 'STRAORDINARIA'
+            ? 'Crea i bollettini dedicati a una spesa straordinaria (rata unica o piano rateale), senza mescolarli con le rate ordinarie.'
+            : 'Ripartisci il preventivo in scadenze separate (1ª Rata, 2ª Rata, …) da poter emettere una alla volta.'
+        }
         dismissible={!operazioneInCorso}
         maxWidth={640}
         actions={
@@ -4603,7 +5660,13 @@ function AdminContabilitaContenuto() {
             />
             <Button
               variant="primary"
-              label="Genera piano rate"
+              label={
+                modalitaGenerazioneRate === 'STRAORDINARIA'
+                  ? straordModalitaBollettino === 'ACCORPA_IN_RATA'
+                    ? 'Aggiungi alla rata selezionata'
+                    : 'Genera bollettini straordinari'
+                  : 'Genera piano rate'
+              }
               icon="calculator"
               onPress={() => handleConfermaEmettiRate()}
               loading={operazioneInCorso}
@@ -4614,104 +5677,252 @@ function AdminContabilitaContenuto() {
         <View style={styles.formModale}>
           {rateErroreForm ? <Alert tone="error" message={rateErroreForm} /> : null}
 
-          {opzioniPreventiviSelect.length > 0 ? (
-            <Select
-              label="Preventivo di riferimento"
-              options={opzioniPreventiviSelect}
-              value={ratePreventivoId}
-              onChange={setRatePreventivoId}
-            />
-          ) : (
-            <Alert
-              tone="warning"
-              message="Non ci sono ancora preventivi per questo esercizio. Crea prima un preventivo."
-            />
-          )}
-
-          {opzioniTabelleSelect.length > 0 ? (
-            <Select
-              label="Tabella millesimale per ripartizione quote"
-              options={opzioniTabelleSelect}
-              value={rateTabellaId || spesaTabellaId}
-              onChange={setRateTabellaId}
-            />
-          ) : null}
-
-          <View style={styles.rigaDoppia}>
-            <View style={styles.colInput}>
-              <Input
-                label="Numero di rate (1-12)"
-                placeholder="4"
-                value={rateNumeroScadenze}
-                onChangeText={setRateNumeroScadenze}
-              />
-            </View>
-            <View style={styles.colInput}>
-              <Select
-                label="Cadenza scadenze"
-                options={OPZIONI_CADENZA_RATE}
-                value={String(rateCadenzaMesi)}
-                onChange={(val) =>
-                  setRateCadenzaMesi(
-                    val === 'AUTO' ? 'AUTO' : (Number(val) as CadenzaScadenzeInput),
-                  )
-                }
-              />
-            </View>
-          </View>
-
-          <DatePicker
-            label="Data scadenza 1ª rata"
-            value={daIso(ratePrimaScadenza)}
-            onChange={(data) => setRatePrimaScadenza(aIso(data))}
+          <RadioGroup
+            label="Tipologia di bollettini da generare"
+            options={OPZIONI_MODALITA_GENERAZIONE_RATE}
+            value={modalitaGenerazioneRate}
+            onChange={(val) => {
+              setModalitaGenerazioneRate(val as 'PREVENTIVO' | 'STRAORDINARIA');
+              setRateErroreForm(null);
+            }}
           />
 
-          {scadenzeRatePreview ? (
-            <View style={styles.riepilogoBollettinoBox}>
-              <Text style={styles.testoEvidenza}>
-                Anteprima scadenze ({scadenzeRatePreview.cadenzaEffettivaDescrizione})
-              </Text>
-              <Text style={styles.testoSecondario}>
-                {scadenzeRatePreview.scadenze
-                  .map((s) => `#${s.numeroRata}: ${formattaDataItaliana(s.dataScadenza)}`)
-                  .join('  ·  ')}
-              </Text>
-              {scadenzeRatePreview.avviso ? (
-                <Alert tone="warning" message={scadenzeRatePreview.avviso} />
-              ) : null}
-            </View>
-          ) : null}
-
-          <Checkbox
-            checked={ratePubblicaSubito}
-            onChange={setRatePubblicaSubito}
-            label="Pubblica subito le rate ai condòmini"
-            helperText="Rende immediatamente visibili le scadenze nell'area personale delle unità."
-          />
-
-          <Checkbox
-            checked={rateOverrideBozza}
-            onChange={setRateOverrideBozza}
-            label="Emissione in acconto provvisorio (da preventivo non ancora approvato)"
-            helperText="Consente l'emissione in attesa di ratifica assembleare registrando la motivazione."
-          />
-
-          {rateOverrideBozza ? (
+          {modalitaGenerazioneRate === 'STRAORDINARIA' ? (
             <>
+              {opzioniSpeseStraordinarieRegistro.length > 1 ? (
+                <Select
+                  label="Collega a spesa straordinaria registrata (facoltativo)"
+                  options={opzioniSpeseStraordinarieRegistro}
+                  value={straordMovimentoId}
+                  onChange={handleSelezionaMovimentoStraordinario}
+                />
+              ) : null}
+
               <Input
-                label="Motivazione emissione in acconto provvisorio *"
-                placeholder="Es. Continuità erogazione servizi essenziali in attesa di assemblea"
-                value={rateMotivoOverride}
-                onChangeText={setRateMotivoOverride}
+                label="Descrizione spesa straordinaria *"
+                placeholder="Es. Rifacimento facciata / Sostituzione caldaia"
+                value={straordTitolo}
+                onChangeText={setStraordTitolo}
               />
-              <Input
-                label="Estremi delibera assembleare *"
-                placeholder="Es. Delibera assemblea del 15/01/2026 punto 2"
-                value={rateDeliberaOverride}
-                onChangeText={setRateDeliberaOverride}
+
+              <View style={styles.rigaDoppia}>
+                <View style={styles.colInput}>
+                  <Input
+                    label="Importo totale (€) *"
+                    placeholder="Es. 5.000,00"
+                    value={straordImportoEuro}
+                    onChangeText={setStraordImportoEuro}
+                  />
+                </View>
+                <View style={styles.colInput}>
+                  <Input
+                    label="Delibera assembleare (facoltativa)"
+                    placeholder="Es. Verbale del 15/03/2026"
+                    value={straordDelibera}
+                    onChangeText={setStraordDelibera}
+                  />
+                </View>
+              </View>
+
+              {!straordMovimentoId && opzioniTabelleSelect.length > 0 ? (
+                <Select
+                  label="Tabella millesimale di ripartizione"
+                  options={opzioniTabelleSelect}
+                  value={straordTabellaId || rateTabellaId || spesaTabellaId}
+                  onChange={setStraordTabellaId}
+                />
+              ) : straordMovimentoId ? (
+                <Alert
+                  tone="info"
+                  message="Verrà riutilizzata esattamente la ripartizione per unità già salvata sul movimento straordinario selezionato."
+                />
+              ) : null}
+
+              <RadioGroup
+                label="Come emettere i bollettini per questa spesa straordinaria?"
+                options={OPZIONI_MODALITA_BOLLETTINO_STRAORD}
+                value={straordModalitaBollettino}
+                onChange={(val) => {
+                  setStraordModalitaBollettino(val as 'SEPARATO' | 'ACCORPA_IN_RATA');
+                  setRateErroreForm(null);
+                }}
               />
+
+              {straordModalitaBollettino === 'ACCORPA_IN_RATA' ? (
+                opzioniRateInBozzaPerAccorpo.length > 0 ? (
+                  <>
+                    <Select
+                      label="Rata in bozza in cui aggiungere la spesa *"
+                      options={opzioniRateInBozzaPerAccorpo}
+                      value={straordRataTargetId || opzioniRateInBozzaPerAccorpo[0]?.value || ''}
+                      onChange={setStraordRataTargetId}
+                    />
+                    <Alert
+                      tone="info"
+                      message="La quota di ciascun condòmino sarà aggiunta come riga separata dentro il suo bollettino in bozza della rata scelta (con la stessa scadenza). Se un nudo proprietario è diverso dall’usufruttuario riceverà comunque un avviso dedicato."
+                    />
+                  </>
+                ) : (
+                  <Alert
+                    tone="warning"
+                    message="Non ci sono rate ordinarie in bozza in cui accorpare la spesa. Genera prima un piano rate oppure scegli 'Bollettini a parte'."
+                  />
+                )
+              ) : (
+                <>
+                  <View style={styles.rigaDoppia}>
+                    <View style={styles.colInput}>
+                      <Input
+                        label="Numero di rate (1 = rata unica, max 12)"
+                        placeholder="1"
+                        value={straordNumeroRate}
+                        onChangeText={setStraordNumeroRate}
+                      />
+                    </View>
+                    <View style={styles.colInput}>
+                      <Select
+                        label="Cadenza scadenze"
+                        options={OPZIONI_CADENZA_RATE}
+                        value={String(straordCadenzaMesi)}
+                        onChange={(val) =>
+                          setStraordCadenzaMesi(
+                            val === 'AUTO' ? 'AUTO' : (Number(val) as CadenzaScadenzeInput),
+                          )
+                        }
+                      />
+                    </View>
+                  </View>
+
+                  <DatePicker
+                    label="Data scadenza (o 1ª rata)"
+                    value={daIso(straordPrimaScadenza)}
+                    onChange={(data) => setStraordPrimaScadenza(aIso(data))}
+                  />
+
+                  {scadenzeStraordPreview ? (
+                    <View style={styles.riepilogoBollettinoBox}>
+                      <Text style={styles.testoEvidenza}>
+                        Anteprima scadenze ({scadenzeStraordPreview.cadenzaEffettivaDescrizione})
+                      </Text>
+                      <Text style={styles.testoSecondario}>
+                        {scadenzeStraordPreview.scadenze
+                          .map((s) => `${s.descrizione}: ${formattaDataItaliana(s.dataScadenza)}`)
+                          .join('  ·  ')}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <Checkbox
+                    checked={ratePubblicaSubito}
+                    onChange={setRatePubblicaSubito}
+                    label="Pubblica subito le scadenze ai condòmini"
+                    helperText="Se deselezionato (consigliato), ogni rata diventa visibile solo quando emetti i suoi bollettini."
+                  />
+                </>
+              )}
             </>
-          ) : null}
+          ) : (
+            <>
+              {opzioniPreventiviSelect.length > 0 ? (
+                <Select
+                  label="Preventivo di riferimento"
+                  options={opzioniPreventiviSelect}
+                  value={ratePreventivoId}
+                  onChange={setRatePreventivoId}
+                />
+              ) : (
+                <Alert
+                  tone="warning"
+                  message="Non ci sono ancora preventivi per questo esercizio. Crea prima un preventivo oppure scegli 'Spesa Straordinaria dedicata'."
+                />
+              )}
+
+              {opzioniTabelleSelect.length > 0 ? (
+                <Select
+                  label="Tabella millesimale per ripartizione quote"
+                  options={opzioniTabelleSelect}
+                  value={rateTabellaId || spesaTabellaId}
+                  onChange={setRateTabellaId}
+                />
+              ) : null}
+
+              <View style={styles.rigaDoppia}>
+                <View style={styles.colInput}>
+                  <Input
+                    label="Numero di rate (1-12)"
+                    placeholder="4"
+                    value={rateNumeroScadenze}
+                    onChangeText={setRateNumeroScadenze}
+                  />
+                </View>
+                <View style={styles.colInput}>
+                  <Select
+                    label="Cadenza scadenze"
+                    options={OPZIONI_CADENZA_RATE}
+                    value={String(rateCadenzaMesi)}
+                    onChange={(val) =>
+                      setRateCadenzaMesi(
+                        val === 'AUTO' ? 'AUTO' : (Number(val) as CadenzaScadenzeInput),
+                      )
+                    }
+                  />
+                </View>
+              </View>
+
+              <DatePicker
+                label="Data scadenza 1ª rata"
+                value={daIso(ratePrimaScadenza)}
+                onChange={(data) => setRatePrimaScadenza(aIso(data))}
+              />
+
+              {scadenzeRatePreview ? (
+                <View style={styles.riepilogoBollettinoBox}>
+                  <Text style={styles.testoEvidenza}>
+                    Anteprima scadenze ({scadenzeRatePreview.cadenzaEffettivaDescrizione})
+                  </Text>
+                  <Text style={styles.testoSecondario}>
+                    {scadenzeRatePreview.scadenze
+                      .map((s) => `${s.numeroRata}ª Rata: ${formattaDataItaliana(s.dataScadenza)}`)
+                      .join('  ·  ')}
+                  </Text>
+                  {scadenzeRatePreview.avviso ? (
+                    <Alert tone="warning" message={scadenzeRatePreview.avviso} />
+                  ) : null}
+                </View>
+              ) : null}
+
+              <Checkbox
+                checked={ratePubblicaSubito}
+                onChange={setRatePubblicaSubito}
+                label="Pubblica subito tutte le scadenze ai condòmini"
+                helperText="Se deselezionato (consigliato), potrai emettere e pubblicare una rata alla volta (prima 1ª Rata, poi 2ª Rata, …)."
+              />
+
+              <Checkbox
+                checked={rateOverrideBozza}
+                onChange={setRateOverrideBozza}
+                label="Emissione in acconto provvisorio (da preventivo non ancora approvato)"
+                helperText="Consente l'emissione in attesa di ratifica assembleare registrando la motivazione."
+              />
+
+              {rateOverrideBozza ? (
+                <>
+                  <Input
+                    label="Motivazione emissione in acconto provvisorio *"
+                    placeholder="Es. Continuità erogazione servizi essenziali in attesa di assemblea"
+                    value={rateMotivoOverride}
+                    onChangeText={setRateMotivoOverride}
+                  />
+                  <Input
+                    label="Estremi delibera assembleare *"
+                    placeholder="Es. Delibera assemblea del 15/01/2026 punto 2"
+                    value={rateDeliberaOverride}
+                    onChangeText={setRateDeliberaOverride}
+                  />
+                </>
+              ) : null}
+            </>
+          )}
         </View>
       </Modal>
 
@@ -5081,15 +6292,253 @@ function AdminContabilitaContenuto() {
         </View>
       </Modal>
 
-      <ConfirmDialog
-        visible={confermaEmettiTuttiAperto && modaleAttiva === null}
-        title="Emetti tutti i bollettini in bozza"
-        description={`Verranno verificati ed emessi ${bollettiniInBozzaOVerificati.length} bollettini attualmente in bozza o verificati. Gli avvisi diventeranno immediatamente visibili ai condòmini.`}
-        confirmLabel={`Emetti ${bollettiniInBozzaOVerificati.length} bollettini`}
-        destructive={false}
-        onCancel={() => setConfermaEmettiTuttiAperto(false)}
-        onConfirm={handleConfermaEmettiTuttiInBozza}
-      />
+      <Modal
+        visible={modaleAttiva === 'emetti-bollettini-gruppo'}
+        onClose={() => setModaleAttiva(null)}
+        title="Emetti bollettini per rata o spesa"
+        description="Scegli esattamente quale rata (1ª Rata, 2ª Rata, …) o Spesa Straordinaria emettere ora ai condòmini. Le altre bozze resteranno in attesa."
+        dismissible={!operazioneInCorso}
+        maxWidth={600}
+        actions={(() => {
+          const gruppoScelto =
+            gruppoEmissioneSelezionato === '__TUTTI__'
+              ? null
+              : gruppiConBozze.find((g) => g.chiaveGruppo === gruppoEmissioneSelezionato) ?? null;
+          const count =
+            gruppoEmissioneSelezionato === '__TUTTI__'
+              ? bollettiniInBozzaOVerificati.length
+              : gruppoScelto?.bollettiniInBozza.length ?? 0;
+          return (
+            <ModalActions>
+              <Button
+                variant="secondary"
+                label="Annulla"
+                onPress={() => setModaleAttiva(null)}
+                disabled={operazioneInCorso}
+              />
+              <Button
+                variant="primary"
+                icon="check"
+                label={`Emetti ${count} ${count === 1 ? 'bollettino' : 'bollettini'}`}
+                onPress={() => void handleConfermaEmettiBollettiniGruppo()}
+                loading={operazioneInCorso}
+                disabled={count === 0}
+              />
+            </ModalActions>
+          );
+        })()}
+      >
+        <View style={styles.formModale}>
+          {opzioniGruppiEmissioneRadio.length > 0 ? (
+            <RadioGroup
+              label="Seleziona la rata o spesa da emettere *"
+              options={opzioniGruppiEmissioneRadio}
+              value={gruppoEmissioneSelezionato}
+              onChange={setGruppoEmissioneSelezionato}
+            />
+          ) : (
+            <Alert
+              tone="info"
+              message="Non ci sono bollettini in bozza disponibili per l’emissione."
+            />
+          )}
+
+          <Checkbox
+            checked={emettiInviaEmail}
+            onChange={setEmettiInviaEmail}
+            label="Invia anche email di avviso ai condòmini"
+            helperText="Accoda l'email di notifica (BOLLETTINO_EMESSO) per i condòmini dotati di indirizzo email."
+          />
+        </View>
+      </Modal>
+
+      {/* ====================================================================
+       * MODALE: "Genera bollettini di conguaglio" (solo unità a Debito)
+       * ==================================================================== */}
+      <Modal
+        visible={modaleAttiva === 'genera-bollettini-conguaglio'}
+        onClose={() => setModaleAttiva(null)}
+        title="Genera bollettini di conguaglio"
+        description="Crea bollettini separati in bozza esclusivamente per le unità con saldo di consuntivo a debito ancora da regolare."
+        dismissible={!operazioneInCorso}
+        maxWidth={560}
+        actions={
+          <ModalActions>
+            <Button
+              variant="secondary"
+              label="Annulla"
+              onPress={() => setModaleAttiva(null)}
+              disabled={operazioneInCorso}
+            />
+            <Button
+              variant="primary"
+              icon="receipt"
+              label={`Genera bollettini (${conguagliDebitoDaRegolare.length} unità)`}
+              onPress={() => void handleConfermaGeneraBollettiniConguaglio()}
+              loading={operazioneInCorso}
+              disabled={conguagliDebitoDaRegolare.length === 0}
+            />
+          </ModalActions>
+        }
+      >
+        <View style={styles.formModale}>
+          {congBollErrore ? <Alert tone="error" message={congBollErrore} /> : null}
+
+          <View style={styles.riepilogoBollettinoBox}>
+            <Text style={styles.testoEvidenza}>
+              Unità a debito incluse: {conguagliDebitoDaRegolare.length}
+            </Text>
+            <Text style={styles.testoSecondario}>
+              Totale da riscuotere:{' '}
+              {formattaCentsItaliano(
+                conguagliDebitoDaRegolare.reduce(
+                  (acc, c) => acc + c.saldo_conguaglio_centesimi,
+                  0,
+                ),
+                true,
+              )}
+            </Text>
+          </View>
+
+          <Input
+            label="Descrizione causale"
+            placeholder="Es. Conguaglio Esercizio 2026"
+            value={congBollTitolo}
+            onChangeText={setCongBollTitolo}
+          />
+
+          <DatePicker
+            label="Data scadenza pagamento"
+            value={daIso(congBollScadenza)}
+            onChange={(data) => setCongBollScadenza(aIso(data))}
+            required
+          />
+        </View>
+      </Modal>
+
+      {/* ====================================================================
+       * MODALE: "Regola conguaglio singolo" (Debito o Credito)
+       * ==================================================================== */}
+      <Modal
+        visible={modaleAttiva === 'regola-conguaglio'}
+        onClose={() => {
+          setModaleAttiva(null);
+          setConguaglioDaRegolare(null);
+        }}
+        title="Regola conguaglio unità"
+        description={
+          conguaglioDaRegolare
+            ? `${mappaUnitaLabel.get(conguaglioDaRegolare.unita_id) ?? 'Unità'} — ${
+                conguaglioDaRegolare.saldo_conguaglio_centesimi > 0
+                  ? `Debito ${formattaCentsItaliano(conguaglioDaRegolare.saldo_conguaglio_centesimi, true)}`
+                  : `Credito ${formattaCentsItaliano(Math.abs(conguaglioDaRegolare.saldo_conguaglio_centesimi), true)}`
+              }`
+            : 'Scegli come regolare il saldo di conguaglio.'
+        }
+        dismissible={!operazioneInCorso}
+        maxWidth={580}
+        actions={
+          <ModalActions>
+            <Button
+              variant="secondary"
+              label="Annulla"
+              onPress={() => {
+                setModaleAttiva(null);
+                setConguaglioDaRegolare(null);
+              }}
+              disabled={operazioneInCorso}
+            />
+            <Button
+              variant="primary"
+              icon="check"
+              label="Conferma regolazione"
+              onPress={() => void handleConfermaRegolaConguaglio()}
+              loading={operazioneInCorso}
+            />
+          </ModalActions>
+        }
+      >
+        <View style={styles.formModale}>
+          {regolaConguaglioErrore ? (
+            <Alert tone="error" message={regolaConguaglioErrore} />
+          ) : null}
+
+          {conguaglioDaRegolare ? (
+            <>
+              <RadioGroup
+                label="Modalità di regolazione"
+                options={
+                  conguaglioDaRegolare.saldo_conguaglio_centesimi > 0
+                    ? [
+                        {
+                          value: 'BOLLETTINO_SEPARATO',
+                          label: 'Emetti bollettino di conguaglio a parte',
+                          helperText:
+                            'Genera un bollettino in bozza dedicato solo a questo conguaglio.',
+                        },
+                        {
+                          value: 'RIPORTO',
+                          label: 'Riporta sul nuovo esercizio (saldo pregresso)',
+                          helperText:
+                            'Sposta il debito a saldo pregresso dell’esercizio successivo.',
+                        },
+                      ]
+                    : [
+                        {
+                          value: 'COMPENSA_RATA',
+                          label: 'Compensa sulla 1ª rata del nuovo esercizio',
+                          helperText:
+                            'Scala il credito dalla 1ª rata dell’esercizio successivo (se già generata in bozza, aggiorna anche l’importo del bollettino).',
+                        },
+                        {
+                          value: 'RIMBORSO',
+                          label: 'Segna come rimborsato al condòmino',
+                          helperText:
+                            'Registra la restituzione diretta del credito con traccia nel registro audit.',
+                        },
+                        {
+                          value: 'RIPORTO',
+                          label: 'Riporta a credito sul nuovo esercizio',
+                          helperText:
+                            'Registra il credito come saldo pregresso a favore sull’esercizio successivo.',
+                        },
+                      ]
+                }
+                value={regolaConguaglioScelta}
+                onChange={(val) =>
+                  setRegolaConguaglioScelta(
+                    val as 'BOLLETTINO_SEPARATO' | 'COMPENSA_RATA' | 'RIMBORSO' | 'RIPORTO',
+                  )
+                }
+              />
+
+              {regolaConguaglioScelta === 'BOLLETTINO_SEPARATO' ? (
+                <DatePicker
+                  label="Scadenza bollettino di conguaglio"
+                  value={daIso(regolaConguaglioScadenza)}
+                  onChange={(data) => setRegolaConguaglioScadenza(aIso(data))}
+                  required
+                />
+              ) : null}
+
+              {(regolaConguaglioScelta === 'RIPORTO' ||
+                regolaConguaglioScelta === 'COMPENSA_RATA') &&
+              opzioniEserciziSuccessiviSelect.length > 0 ? (
+                <Select
+                  label="Esercizio successivo di destinazione"
+                  options={opzioniEserciziSuccessiviSelect}
+                  value={
+                    regolaConguaglioEsercizioDestId ||
+                    opzioniEserciziSuccessiviSelect[0]?.value ||
+                    ''
+                  }
+                  onChange={setRegolaConguaglioEsercizioDestId}
+                />
+              ) : null}
+            </>
+          ) : null}
+        </View>
+      </Modal>
 
       <ConfirmDialog
         visible={confermaPubblicaRendicontoAperto && modaleAttiva === null}
@@ -5792,5 +7241,41 @@ const styles = StyleSheet.create({
   },
   sezioneRettifica: {
     gap: space[3],
+  },
+  sezioniRapideGriglia: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: space[3],
+  },
+  tileSezioneRapida: {
+    flex: 1,
+    minWidth: 260,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[3],
+    padding: space[4],
+    minHeight: touchTarget.comfortable,
+    borderRadius: radii.card,
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    ...(Platform.OS === 'web' ? ({ cursor: 'pointer' } as Record<string, unknown>) : {}),
+  },
+  tileSezioneRapidaHover: {
+    backgroundColor: colors.background,
+    borderColor: colors.action.default,
+  },
+  tileSezioneIcona: {
+    width: space[10],
+    height: space[10],
+    borderRadius: radii.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  tileSezioneTesto: {
+    flex: 1,
+    gap: space[1],
+    minWidth: 0,
   },
 });

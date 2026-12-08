@@ -1262,6 +1262,7 @@ export function raggruppaRateInBollettini(input: {
   rateDettaglio: readonly RataDettaglioGenerata[];
   gestioneId?: string | null;
   descrizioneBase?: string;
+  descrizioniPerRata?: ReadonlyMap<number, string>;
   numeroProgressivoIniziale?: number;
   anno?: number;
 }): BollettinoProposto[] {
@@ -1303,7 +1304,10 @@ export function raggruppaRateInBollettini(input: {
     }
 
     const labelUnita = det.interno ? `Unità ${det.interno}` : `Unità ${det.unitaId}`;
-    const descBase = input.descrizioneBase ?? `Rata n. ${det.numeroRata}`;
+    const descBase =
+      input.descrizioniPerRata?.get(det.numeroRata) ??
+      input.descrizioneBase ??
+      `Rata n. ${det.numeroRata}`;
     gruppo.righe.push({
       unitaId: det.unitaId,
       interno: det.interno,
@@ -1624,9 +1628,14 @@ export function generaPianoRate(input: GeneraPianoRateInput): GeneraPianoRateOut
     });
   }
 
+  const descrizioniPerRata = new Map<number, string>(
+    rateTestata.map((rt) => [rt.numeroRata, rt.descrizione]),
+  );
+
   const bollettiniProposti = raggruppaRateInBollettini({
     rateDettaglio: tutteRateDettaglio,
     gestioneId: input.gestioneId ?? null,
+    descrizioniPerRata,
     numeroProgressivoIniziale: input.numeroProgressivoInizialeBollettini ?? 1,
     anno: input.annoBollettini,
   });
@@ -3056,6 +3065,12 @@ export interface CalcolaScadenzePianoRateInput {
   numeroRate: number;
   cadenzaMesi?: CadenzaScadenzeInput;
   annoEsercizio?: number;
+  prefissoDescrizione?: string | null;
+}
+
+export function formattaNumeroOrdinaleRata(numeroRata: number, totaleRate?: number): string {
+  if (totaleRate === 1) return 'Rata unica';
+  return `${Math.max(1, Math.trunc(numeroRata))}ª Rata`;
 }
 
 export interface ScadenzaPianoRateCalcolata {
@@ -3147,11 +3162,22 @@ export function calcolaScadenzePianoRate(
     }
   }
 
-  const scadenze: ScadenzaPianoRateCalcolata[] = offsetMesi.map((mesi, idx) => ({
-    numeroRata: idx + 1,
-    descrizione: `Rata ${idx + 1}/${numRate}${annoSuffisso}`,
-    dataScadenza: aggiungiMesiPreservandoFineMese(primaScadenza, mesi),
-  }));
+  const prefisso = input.prefissoDescrizione?.trim() || '';
+  const scadenze: ScadenzaPianoRateCalcolata[] = offsetMesi.map((mesi, idx) => {
+    const n = idx + 1;
+    const descrizione = prefisso
+      ? numRate === 1
+        ? `${prefisso} (Rata unica)`
+        : `${prefisso} — ${formattaNumeroOrdinaleRata(n, numRate)} (${n}/${numRate})`
+      : numRate === 1
+        ? `Rata unica${annoSuffisso}`
+        : `${formattaNumeroOrdinaleRata(n, numRate)} (${n}/${numRate})${annoSuffisso}`;
+    return {
+      numeroRata: n,
+      descrizione,
+      dataScadenza: aggiungiMesiPreservandoFineMese(primaScadenza, mesi),
+    };
+  });
 
   return {
     scadenze,
@@ -3261,4 +3287,767 @@ export function generaCsvTabella(
   const header = intestazioni.map((h) => escapeCellaCsv(h)).join(';');
   const body = righe.map((riga) => riga.map((c) => escapeCellaCsv(c)).join(';'));
   return `\uFEFF${[header, ...body].join('\n')}`;
+}
+
+// ============================================================================
+// 11. CLASSIFICAZIONE PER RATA / SPESA STRAORDINARIA E GENERAZIONE STRAORDINARIA
+// ============================================================================
+
+export type TipoGruppoBollettini = 'ORDINARIA' | 'STRAORDINARIA' | 'ALTRO';
+
+export interface BollettinoClassificabileMinimo {
+  id: string;
+  stato: string;
+  totale_centesimi: number;
+  data_scadenza: string;
+  causale_versamento?: string | null;
+}
+
+export interface BollettinoRigaClassificabileMinima {
+  bollettino_id: string;
+  rata_dettaglio_id?: string | null;
+  gestione_id?: string | null;
+  descrizione?: string | null;
+}
+
+export interface RataTestataClassificabileMinima {
+  id: string;
+  gestione_id?: string | null;
+  numero_rata?: number | null;
+  data_scadenza: string;
+  descrizione: string;
+}
+
+export interface RataDettaglioClassificabileMinima {
+  id: string;
+  rata_testata_id: string;
+  bollettino_id?: string | null;
+}
+
+export interface GestioneClassificabileMinima {
+  id: string;
+  tipo: string;
+  nome?: string | null;
+}
+
+export interface ClassificazioneBollettino {
+  chiaveGruppo: string;
+  titolo: string;
+  tipo: TipoGruppoBollettini;
+  contieneStraordinaria: boolean;
+  numeroRata: number | null;
+  rataTestataId: string | null;
+  gestioneId: string | null;
+  dataScadenza: string;
+}
+
+export interface GruppoEmissioneBollettini<
+  T extends BollettinoClassificabileMinimo = BollettinoClassificabileMinimo,
+> {
+  chiaveGruppo: string;
+  titolo: string;
+  tipo: TipoGruppoBollettini;
+  numeroRata: number | null;
+  rataTestataId: string | null;
+  gestioneId: string | null;
+  dataScadenza: string;
+  bollettini: T[];
+  bollettiniInBozza: T[];
+  bollettiniEmessi: T[];
+  totaleBozzeCent: Centesimi;
+  totaleComplessivoCent: Centesimi;
+}
+
+const ORDINE_TIPO_GRUPPO: Record<TipoGruppoBollettini, number> = {
+  ORDINARIA: 0,
+  STRAORDINARIA: 1,
+  ALTRO: 2,
+};
+
+function formattaTitoloRata(testata: RataTestataClassificabileMinima): string {
+  const desc = (testata.descrizione ?? '').trim();
+  if (!desc) {
+    return testata.numero_rata != null
+      ? formattaNumeroOrdinaleRata(testata.numero_rata)
+      : `Rata scad. ${testata.data_scadenza}`;
+  }
+  if (
+    /\d+ª\s*rata/i.test(desc) ||
+    /rata\s+unica/i.test(desc) ||
+    /straordinari/i.test(desc)
+  ) {
+    return desc;
+  }
+  if (testata.numero_rata != null) {
+    return `${formattaNumeroOrdinaleRata(testata.numero_rata)} — ${desc}`;
+  }
+  return desc;
+}
+
+/**
+ * Classifica i bollettini per singola rata (1ª Rata, 2ª Rata, 3ª Rata, ...) o Spesa Straordinaria,
+ * permettendo sia il filtro sia l'emissione selettiva di un singolo gruppo anziché di tutte le bozze insieme.
+ */
+export function classificaERaggruppaBollettini<T extends BollettinoClassificabileMinimo>(input: {
+  bollettini: readonly T[];
+  righeBollettini: readonly BollettinoRigaClassificabileMinima[];
+  rateTestate: readonly RataTestataClassificabileMinima[];
+  rateDettagli: readonly RataDettaglioClassificabileMinima[];
+  gestioni?: readonly GestioneClassificabileMinima[];
+}): {
+  perBollettino: Map<string, ClassificazioneBollettino>;
+  gruppi: GruppoEmissioneBollettini<T>[];
+} {
+  const testateById = new Map<string, RataTestataClassificabileMinima>(
+    input.rateTestate.map((t) => [t.id, t]),
+  );
+  const dettagliById = new Map<string, RataDettaglioClassificabileMinima>(
+    input.rateDettagli.map((d) => [d.id, d]),
+  );
+  const testataByBollettinoId = new Map<string, RataTestataClassificabileMinima>();
+  for (const d of input.rateDettagli) {
+    if (d.bollettino_id && !testataByBollettinoId.has(d.bollettino_id)) {
+      const t = testateById.get(d.rata_testata_id);
+      if (t) testataByBollettinoId.set(d.bollettino_id, t);
+    }
+  }
+
+  const righeByBollettinoId = new Map<string, BollettinoRigaClassificabileMinima[]>();
+  for (const r of input.righeBollettini) {
+    const arr = righeByBollettinoId.get(r.bollettino_id);
+    if (arr) arr.push(r);
+    else righeByBollettinoId.set(r.bollettino_id, [r]);
+  }
+
+  const testateByScadenza = new Map<string, RataTestataClassificabileMinima[]>();
+  for (const t of input.rateTestate) {
+    const arr = testateByScadenza.get(t.data_scadenza);
+    if (arr) arr.push(t);
+    else testateByScadenza.set(t.data_scadenza, [t]);
+  }
+
+  const gestioniById = new Map<string, GestioneClassificabileMinima>(
+    (input.gestioni ?? []).map((g) => [g.id, g]),
+  );
+
+  const perBollettino = new Map<string, ClassificazioneBollettino>();
+  const gruppiMap = new Map<string, GruppoEmissioneBollettini<T>>();
+
+  const isTestataStraordinaria = (t: RataTestataClassificabileMinima): boolean => {
+    const g = t.gestione_id ? gestioniById.get(t.gestione_id) : undefined;
+    return (
+      g?.tipo?.toUpperCase() === 'STRAORDINARIA' ||
+      /straordinari/i.test(t.descrizione ?? '')
+    );
+  };
+
+  for (const b of input.bollettini) {
+    const righe = righeByBollettinoId.get(b.id) ?? [];
+
+    // 1. Risolve tutte le rate_testata collegate alle righe (preferendo quella ordinaria in caso di accorpamento con lavori straordinari)
+    const rateTestateCollegate: RataTestataClassificabileMinima[] = [];
+    const seenTestate = new Set<string>();
+    for (const r of righe) {
+      if (!r.rata_dettaglio_id) continue;
+      const dett = dettagliById.get(r.rata_dettaglio_id);
+      if (dett) {
+        const t = testateById.get(dett.rata_testata_id);
+        if (t && !seenTestate.has(t.id)) {
+          seenTestate.add(t.id);
+          rateTestateCollegate.push(t);
+        }
+      }
+    }
+    const tFromBoll = testataByBollettinoId.get(b.id);
+    if (tFromBoll && !seenTestate.has(tFromBoll.id)) {
+      seenTestate.add(tFromBoll.id);
+      rateTestateCollegate.push(tFromBoll);
+    }
+
+    let rataTestata: RataTestataClassificabileMinima | undefined =
+      rateTestateCollegate.find((t) => !isTestataStraordinaria(t)) ?? rateTestateCollegate[0];
+
+    if (!rataTestata) {
+      const candidateScad = testateByScadenza.get(b.data_scadenza) ?? [];
+      if (candidateScad.length === 1) {
+        rataTestata = candidateScad[0];
+      } else if (candidateScad.length > 1) {
+        const gestioneRiga = righe.find((r) => r.gestione_id)?.gestione_id;
+        const matchGestione = gestioneRiga
+          ? candidateScad.filter((t) => t.gestione_id === gestioneRiga)
+          : [];
+        if (matchGestione.length === 1) {
+          rataTestata = matchGestione[0];
+        } else {
+          const causaleLower = (b.causale_versamento ?? '').toLowerCase();
+          const descRigheLower = righe.map((r) => (r.descrizione ?? '').toLowerCase()).join(' ');
+          const matchTesto = candidateScad.find((t) => {
+            const td = (t.descrizione ?? '').toLowerCase().trim();
+            return td.length > 0 && (causaleLower.includes(td) || descRigheLower.includes(td));
+          });
+          if (matchTesto) {
+            rataTestata = matchTesto;
+          }
+        }
+      }
+    }
+
+    // 2. Risolve la gestione e determina la tipologia primaria + eventuale quota straordinaria accorpata
+    const gestioneId =
+      rataTestata?.gestione_id ?? righe.find((r) => Boolean(r.gestione_id))?.gestione_id ?? null;
+    const gestione = gestioneId ? gestioniById.get(gestioneId) : undefined;
+
+    const contieneStraordinaria =
+      rateTestateCollegate.some(isTestataStraordinaria) ||
+      gestione?.tipo?.toUpperCase() === 'STRAORDINARIA' ||
+      /straordinari/i.test(rataTestata?.descrizione ?? '') ||
+      /straordinari/i.test(b.causale_versamento ?? '') ||
+      righe.some((r) => {
+        const gRiga = r.gestione_id ? gestioniById.get(r.gestione_id) : undefined;
+        return (
+          gRiga?.tipo?.toUpperCase() === 'STRAORDINARIA' ||
+          /straordinari/i.test(r.descrizione ?? '')
+        );
+      });
+
+    const primariaStraordinaria = rataTestata
+      ? isTestataStraordinaria(rataTestata)
+      : contieneStraordinaria;
+
+    const tipo: TipoGruppoBollettini = primariaStraordinaria
+      ? 'STRAORDINARIA'
+      : rataTestata || gestione
+        ? 'ORDINARIA'
+        : 'ALTRO';
+
+    const chiaveGruppo = rataTestata
+      ? `rata::${rataTestata.id}`
+      : `scadenza::${b.data_scadenza}::${tipo}`;
+    const titolo = rataTestata
+      ? formattaTitoloRata(rataTestata)
+      : b.causale_versamento?.trim() ||
+        (tipo === 'STRAORDINARIA'
+          ? `Spesa Straordinaria — Scad. ${b.data_scadenza}`
+          : `Avvisi scad. ${b.data_scadenza}`);
+    const numeroRata = rataTestata?.numero_rata ?? null;
+    const dataScadenza = rataTestata?.data_scadenza ?? b.data_scadenza;
+
+    const info: ClassificazioneBollettino = {
+      chiaveGruppo,
+      titolo,
+      tipo,
+      contieneStraordinaria,
+      numeroRata,
+      rataTestataId: rataTestata?.id ?? null,
+      gestioneId,
+      dataScadenza,
+    };
+    perBollettino.set(b.id, info);
+
+    let gruppo = gruppiMap.get(chiaveGruppo);
+    if (!gruppo) {
+      gruppo = {
+        chiaveGruppo,
+        titolo,
+        tipo,
+        numeroRata,
+        rataTestataId: rataTestata?.id ?? null,
+        gestioneId,
+        dataScadenza,
+        bollettini: [],
+        bollettiniInBozza: [],
+        bollettiniEmessi: [],
+        totaleBozzeCent: 0,
+        totaleComplessivoCent: 0,
+      };
+      gruppiMap.set(chiaveGruppo, gruppo);
+    }
+
+    gruppo.bollettini.push(b);
+    const imp = normalizzaCentesimi(b.totale_centesimi);
+    gruppo.totaleComplessivoCent = normalizzaCentesimi(gruppo.totaleComplessivoCent + imp);
+
+    const stato = (b.stato ?? '').trim().toUpperCase();
+    if (stato === 'BOZZA' || stato === 'VERIFICATO') {
+      gruppo.bollettiniInBozza.push(b);
+      gruppo.totaleBozzeCent = normalizzaCentesimi(gruppo.totaleBozzeCent + imp);
+    } else if (stato === 'EMESSO' || stato === 'PARZIALMENTE_PAGATO' || stato === 'PAGATO') {
+      gruppo.bollettiniEmessi.push(b);
+    }
+  }
+
+  const gruppi = Array.from(gruppiMap.values()).sort((a, b) => {
+    const cmpData = a.dataScadenza.localeCompare(b.dataScadenza);
+    if (cmpData !== 0) return cmpData;
+    const cmpTipo = ORDINE_TIPO_GRUPPO[a.tipo] - ORDINE_TIPO_GRUPPO[b.tipo];
+    if (cmpTipo !== 0) return cmpTipo;
+    if (a.numeroRata !== null && b.numeroRata !== null && a.numeroRata !== b.numeroRata) {
+      return a.numeroRata - b.numeroRata;
+    }
+    if (a.numeroRata !== null && b.numeroRata === null) return -1;
+    if (a.numeroRata === null && b.numeroRata !== null) return 1;
+    return a.titolo.localeCompare(b.titolo);
+  });
+
+  return { perBollettino, gruppi };
+}
+
+export interface GeneraPianoRateSpesaStraordinariaInput {
+  condominioId?: string | null;
+  esercizioId?: string | null;
+  gestioneId?: string | null;
+  titoloSpesa: string;
+  importoTotaleCent: CentesimiInput;
+  unita: readonly UnitaPerPianoRateInput[];
+  totaleMillesimi?: number;
+  richiediQuadraturaMillesimi?: boolean;
+  /** Quote già ripartite per unità (es. da `riparti_spese` di un movimento straordinario); in alternativa si usano i millesimi. */
+  quoteEsplicitePerUnita?: ReadonlyArray<{ unitaId: string; quotaTotaleCent: CentesimiInput }>;
+  scadenze?: readonly ScadenzaPianoRateInput[];
+  dataScadenzaDefault?: string;
+  numeroProgressivoInizialeBollettini?: number;
+  annoBollettini?: number;
+}
+
+export interface GeneraPianoRateSpesaStraordinariaOutput {
+  titoloPulito: string;
+  importoTotaleCent: Centesimi;
+  importoTotaleEuro: number;
+  rateTestata: RataTestataGenerata[];
+  tutteRateDettaglio: RataDettaglioGenerata[];
+  bollettiniProposti: BollettinoProposto[];
+  versioneMotoreCalcolo: string;
+}
+
+/**
+ * Calcola le rate e i bollettini di una Spesa Straordinaria (rata unica o piano rateale dedicato),
+ * usando le eventuali quote ripartite già salvate sul movimento oppure i millesimi della tabella scelta,
+ * e imputando il debito al nudo proprietario/proprietario (RC-I5).
+ */
+export function generaPianoRateSpesaStraordinaria(
+  input: GeneraPianoRateSpesaStraordinariaInput,
+): GeneraPianoRateSpesaStraordinariaOutput {
+  const titoloGrezzo = (input.titoloSpesa ?? '').trim();
+  const titoloPulito =
+    titoloGrezzo.replace(/^spesa\s+straordinaria\s*[—–-]\s*/i, '').trim() || titoloGrezzo;
+  if (titoloPulito.length < 2) {
+    throw new Error('Indica una descrizione valida (almeno 2 caratteri) per la spesa straordinaria.');
+  }
+
+  const importoTotaleCent = normalizzaCentesimi(input.importoTotaleCent);
+  if (importoTotaleCent <= 0) {
+    throw new RangeError(
+      `L'importo totale della spesa straordinaria deve essere maggiore di zero: ${importoTotaleCent}`,
+    );
+  }
+  if (!input.unita || input.unita.length === 0) {
+    throw new RangeError('Impossibile generare i bollettini: nessuna unità immobiliare fornita.');
+  }
+
+  const scadenzeInput: readonly ScadenzaPianoRateInput[] =
+    input.scadenze && input.scadenze.length > 0
+      ? input.scadenze
+      : [
+          {
+            numeroRata: 1,
+            dataScadenza: input.dataScadenzaDefault ?? '2026-03-31',
+            percentuale: 100,
+          },
+        ];
+
+  const numeroRate = scadenzeInput.length;
+  const importiTotaliPerRata: Centesimi[] = [];
+  const percentualiPerRata: number[] = [];
+
+  const usaImportiEspliciti = scadenzeInput.every((s) => s.importoRataCent !== undefined);
+  if (usaImportiEspliciti) {
+    let sommaRate = 0;
+    for (const s of scadenzeInput) {
+      const imp = normalizzaCentesimi(s.importoRataCent!);
+      if (imp <= 0) {
+        throw new RangeError(`L'importo della rata deve essere positivo: ${imp}`);
+      }
+      importiTotaliPerRata.push(imp);
+      sommaRate = normalizzaCentesimi(sommaRate + imp);
+      percentualiPerRata.push(Number(((imp * 100) / importoTotaleCent).toFixed(2)));
+    }
+    if (sommaRate !== importoTotaleCent) {
+      throw new Error(
+        `La somma delle rate (${formattaCentsItaliano(sommaRate, true)}) non coincide con il totale della spesa (${formattaCentsItaliano(importoTotaleCent, true)}).`,
+      );
+    }
+  } else {
+    const haPercentuali = scadenzeInput.every(
+      (s) => typeof (s.percentuale ?? s.percentualePreventivo) === 'number',
+    );
+    let sommaPerc = 0;
+    for (let i = 0; i < numeroRate; i++) {
+      const s = scadenzeInput[i]!;
+      const perc = haPercentuali ? (s.percentuale ?? s.percentualePreventivo)! : 100 / numeroRate;
+      if (perc <= 0 || perc > 100) {
+        throw new RangeError(`Percentuale rata non valida: ${perc}%`);
+      }
+      percentualiPerRata.push(Number(perc.toFixed(2)));
+      sommaPerc += perc;
+    }
+    if (haPercentuali && Math.abs(sommaPerc - 100) > 0.01) {
+      throw new Error(
+        `La somma delle percentuali delle rate deve essere 100% (trovato ${sommaPerc.toFixed(2)}%).`,
+      );
+    }
+
+    let sommaAssegnata = 0;
+    for (let i = 0; i < numeroRate; i++) {
+      if (i === numeroRate - 1) {
+        importiTotaliPerRata.push(normalizzaCentesimi(importoTotaleCent - sommaAssegnata));
+      } else {
+        const pesoInt = BigInt(Math.round(percentualiPerRata[i]! * 100));
+        const quotaRata = dividiEArrotondaHalfUp(BigInt(importoTotaleCent) * pesoInt, 10_000n);
+        importiTotaliPerRata.push(quotaRata);
+        sommaAssegnata = normalizzaCentesimi(sommaAssegnata + quotaRata);
+      }
+    }
+  }
+
+  // Eventuali quote esplicite per unità già salvate (es. da movimento straordinario)
+  const usaQuoteEsplicite =
+    Array.isArray(input.quoteEsplicitePerUnita) && input.quoteEsplicitePerUnita.length > 0;
+  const quoteEspliciteMap = new Map<string, Centesimi>();
+  if (usaQuoteEsplicite) {
+    let sommaEsplicita = 0;
+    for (const q of input.quoteEsplicitePerUnita!) {
+      const cent = normalizzaCentesimi(q.quotaTotaleCent);
+      if (cent < 0) {
+        throw new RangeError(`Quota negativa non consentita per l'unità "${q.unitaId}": ${cent}`);
+      }
+      quoteEspliciteMap.set(
+        q.unitaId,
+        normalizzaCentesimi((quoteEspliciteMap.get(q.unitaId) ?? 0) + cent),
+      );
+      sommaEsplicita = normalizzaCentesimi(sommaEsplicita + cent);
+    }
+    if (sommaEsplicita !== importoTotaleCent) {
+      throw new Error(
+        `La somma delle quote ripartite (${formattaCentsItaliano(sommaEsplicita, true)}) differisce dall'importo della spesa (${formattaCentsItaliano(importoTotaleCent, true)}).`,
+      );
+    }
+  }
+
+  const totaleMillesimiAtteso = input.totaleMillesimi ?? 1000;
+  const quoteMillesimiInput: QuotaMillesimiInput[] = input.unita.map((u) => ({
+    unitaId: u.unitaId,
+    millesimi: u.millesimi,
+  }));
+
+  if (!usaQuoteEsplicite && input.richiediQuadraturaMillesimi) {
+    const checkQuadratura = validaQuadraturaMillesimi(quoteMillesimiInput, totaleMillesimiAtteso);
+    if (!checkQuadratura.valido) {
+      throw new Error(checkQuadratura.errore ?? 'Tabella millesimale non quadrata (T14).');
+    }
+  }
+
+  const sommaMillesimiUnita = input.unita.reduce((acc, u) => acc + u.millesimi, 0);
+  const isSottoinsiemeSuTabellaTotale =
+    !usaQuoteEsplicite &&
+    input.totaleMillesimi !== undefined &&
+    Math.abs(sommaMillesimiUnita - totaleMillesimiAtteso) > 0.0005 &&
+    sommaMillesimiUnita < totaleMillesimiAtteso &&
+    !input.richiediQuadraturaMillesimi;
+
+  // Per quote esplicite pre-calcoliamo la distribuzione per singola unità sulle rate garantendo sum_rate(u) === quota(u)
+  const quoteUnitPerRataEsplicite = new Map<string, Centesimi[]>();
+  if (usaQuoteEsplicite) {
+    for (const u of input.unita) {
+      const qTot = quoteEspliciteMap.get(u.unitaId) ?? 0;
+      const perRata: Centesimi[] = [];
+      let assegnato = 0;
+      for (let idx = 0; idx < numeroRate; idx++) {
+        if (idx === numeroRate - 1) {
+          perRata.push(normalizzaCentesimi(qTot - assegnato));
+        } else {
+          const qRata = dividiEArrotondaHalfUp(
+            BigInt(qTot) * BigInt(importiTotaliPerRata[idx]!),
+            BigInt(importoTotaleCent),
+          );
+          perRata.push(qRata);
+          assegnato = normalizzaCentesimi(assegnato + qRata);
+        }
+      }
+      quoteUnitPerRataEsplicite.set(u.unitaId, perRata);
+    }
+  }
+
+  const rateTestata: RataTestataGenerata[] = [];
+  const tutteRateDettaglio: RataDettaglioGenerata[] = [];
+
+  for (let idx = 0; idx < numeroRate; idx++) {
+    const scad = scadenzeInput[idx]!;
+    const numeroRata = scad.numeroRata ?? idx + 1;
+    const dataScadenza = validaDataIso(scad.dataScadenza, `scadenze[${idx}].dataScadenza`);
+    const descrizioneRata =
+      scad.descrizione?.trim() ||
+      (numeroRate === 1
+        ? `Spesa Straordinaria — ${titoloPulito} (Rata unica)`
+        : `Spesa Straordinaria — ${titoloPulito} — ${formattaNumeroOrdinaleRata(numeroRata, numeroRate)} (${numeroRata}/${numeroRate})`);
+
+    const dettagliRata: RataDettaglioGenerata[] = [];
+    let sommaQuoteUnitaCent = 0;
+    let restoArrotondamentoCent = 0;
+    let unitaArrotondamentoId: string | null = null;
+    let importoTotaleRataCent = importiTotaliPerRata[idx]!;
+
+    if (usaQuoteEsplicite) {
+      for (const u of input.unita) {
+        const quotaCent = quoteUnitPerRataEsplicite.get(u.unitaId)?.[idx] ?? 0;
+        sommaQuoteUnitaCent = normalizzaCentesimi(sommaQuoteUnitaCent + quotaCent);
+        const soggettoRisolto = risolviSoggettoPaganteUnita(u, dataScadenza, 'STRAORDINARIA');
+
+        const det: RataDettaglioGenerata = {
+          numeroRata,
+          unitaId: u.unitaId,
+          interno: u.interno ?? u.unitaId,
+          soggettoId: soggettoRisolto.soggettoId,
+          utenteId: soggettoRisolto.utenteId,
+          chiaveDestinatario: soggettoRisolto.chiaveDestinatario,
+          intestazioneDestinatario: soggettoRisolto.intestazione,
+          millesimi: u.millesimi,
+          quotaCalcolataCent: quotaCent,
+          restoArrotondamentoCent: 0,
+          importoDovutoCent: quotaCent,
+          importoDovutoEuro: centsToEuro(quotaCent),
+          importoPagatoCent: 0,
+          dataScadenza,
+          dataEsigibilita: dataScadenza,
+          statoRataModello: 'PIANIFICATA',
+          giaEmessaAlVenditore: false,
+          versioneMotoreCalcolo: VERSIONE_MOTORE_CALCOLO,
+        };
+        dettagliRata.push(det);
+        tutteRateDettaglio.push(det);
+      }
+      importoTotaleRataCent = sommaQuoteUnitaCent;
+    } else if (isSottoinsiemeSuTabellaTotale) {
+      const denomInt = BigInt(Math.round(totaleMillesimiAtteso * 1000));
+      for (const u of input.unita) {
+        const numInt = BigInt(importoTotaleRataCent) * BigInt(Math.round(u.millesimi * 1000));
+        const quotaCent = dividiEArrotondaHalfUp(numInt, denomInt);
+        sommaQuoteUnitaCent = normalizzaCentesimi(sommaQuoteUnitaCent + quotaCent);
+        const soggettoRisolto = risolviSoggettoPaganteUnita(u, dataScadenza, 'STRAORDINARIA');
+
+        const det: RataDettaglioGenerata = {
+          numeroRata,
+          unitaId: u.unitaId,
+          interno: u.interno ?? u.unitaId,
+          soggettoId: soggettoRisolto.soggettoId,
+          utenteId: soggettoRisolto.utenteId,
+          chiaveDestinatario: soggettoRisolto.chiaveDestinatario,
+          intestazioneDestinatario: soggettoRisolto.intestazione,
+          millesimi: u.millesimi,
+          quotaCalcolataCent: quotaCent,
+          restoArrotondamentoCent: 0,
+          importoDovutoCent: quotaCent,
+          importoDovutoEuro: centsToEuro(quotaCent),
+          importoPagatoCent: 0,
+          dataScadenza,
+          dataEsigibilita: dataScadenza,
+          statoRataModello: 'PIANIFICATA',
+          giaEmessaAlVenditore: false,
+          versioneMotoreCalcolo: VERSIONE_MOTORE_CALCOLO,
+        };
+        dettagliRata.push(det);
+        tutteRateDettaglio.push(det);
+      }
+    } else {
+      const esitoRiparto = ripartisciSpesa({
+        importoCent: importoTotaleRataCent,
+        quoteMillesimi: quoteMillesimiInput,
+      });
+
+      sommaQuoteUnitaCent = esitoRiparto.sommaQuoteFinaliCent;
+      restoArrotondamentoCent = esitoRiparto.restoCent;
+      unitaArrotondamentoId = esitoRiparto.unitaArrotondamentoId;
+
+      for (let i = 0; i < input.unita.length; i++) {
+        const u = input.unita[i]!;
+        const quotaUnita = esitoRiparto.quote[i]!;
+        const soggettoRisolto = risolviSoggettoPaganteUnita(u, dataScadenza, 'STRAORDINARIA');
+
+        const det: RataDettaglioGenerata = {
+          numeroRata,
+          unitaId: u.unitaId,
+          interno: u.interno ?? u.unitaId,
+          soggettoId: soggettoRisolto.soggettoId,
+          utenteId: soggettoRisolto.utenteId,
+          chiaveDestinatario: soggettoRisolto.chiaveDestinatario,
+          intestazioneDestinatario: soggettoRisolto.intestazione,
+          millesimi: u.millesimi,
+          quotaCalcolataCent: quotaUnita.quotaCalcolataCent,
+          restoArrotondamentoCent: quotaUnita.restoArrotondamentoCent,
+          importoDovutoCent: quotaUnita.quotaFinaleCent,
+          importoDovutoEuro: centsToEuro(quotaUnita.quotaFinaleCent),
+          importoPagatoCent: 0,
+          dataScadenza,
+          dataEsigibilita: dataScadenza,
+          statoRataModello: 'PIANIFICATA',
+          giaEmessaAlVenditore: false,
+          versioneMotoreCalcolo: VERSIONE_MOTORE_CALCOLO,
+        };
+        dettagliRata.push(det);
+        tutteRateDettaglio.push(det);
+      }
+    }
+
+    rateTestata.push({
+      numeroRata,
+      descrizione: descrizioneRata,
+      dataScadenza,
+      percentualePreventivo: percentualiPerRata[idx]!,
+      importoTotaleRataCent,
+      importoTotaleRataEuro: centsToEuro(importoTotaleRataCent),
+      sommaQuoteUnitaCent,
+      restoArrotondamentoCent,
+      unitaArrotondamentoId,
+      emessaConOverride: false,
+      motivoOverride: null,
+      deliberaOverride: null,
+      dettagli: dettagliRata,
+    });
+  }
+
+  const descrizioniPerRata = new Map<number, string>(
+    rateTestata.map((rt) => [rt.numeroRata, rt.descrizione]),
+  );
+
+  const bollettiniProposti = raggruppaRateInBollettini({
+    rateDettaglio: tutteRateDettaglio,
+    gestioneId: input.gestioneId ?? null,
+    descrizioniPerRata,
+    numeroProgressivoIniziale: input.numeroProgressivoInizialeBollettini ?? 1,
+    anno: input.annoBollettini,
+  });
+
+  return {
+    titoloPulito,
+    importoTotaleCent,
+    importoTotaleEuro: centsToEuro(importoTotaleCent),
+    rateTestata,
+    tutteRateDettaglio,
+    bollettiniProposti,
+    versioneMotoreCalcolo: VERSIONE_MOTORE_CALCOLO,
+  };
+}
+
+export interface ConguaglioDebitoPerBollettinoInput {
+  conguaglioId: string;
+  unitaId: string;
+  interno: string;
+  utenteId: string | null;
+  soggettoId: string | null;
+  intestazioneDestinatario: string;
+  saldoDebitoCent: CentesimiInput;
+}
+
+export interface PreparaBollettiniConguaglioInput {
+  annoEsercizio: number;
+  dataScadenza: string;
+  titolo?: string | null;
+  conguagliDebito: readonly ConguaglioDebitoPerBollettinoInput[];
+  numeroProgressivoIniziale?: number;
+  annoBollettini?: number;
+}
+
+export interface PreparaBollettiniConguaglioOutput {
+  descrizioneRata: string;
+  dataScadenza: string;
+  totaleConguagliCent: Centesimi;
+  dettagliPerUnita: Array<{
+    conguaglioId: string;
+    unitaId: string;
+    interno: string;
+    utenteId: string | null;
+    soggettoId: string | null;
+    intestazioneDestinatario: string;
+    importoDovutoCent: Centesimi;
+    importoDovutoEuro: number;
+  }>;
+  bollettiniProposti: BollettinoProposto[];
+}
+
+/**
+ * Prepara i bollettini di conguaglio a debito per le sole unità con saldo di consuntivo positivo
+ * (`quota consuntivo > rate versate`), raggruppando più unità dello stesso soggetto in un unico avviso multi-riga.
+ */
+export function preparaBollettiniConguaglio(
+  input: PreparaBollettiniConguaglioInput,
+): PreparaBollettiniConguaglioOutput {
+  const dataScadenza = validaDataIso(input.dataScadenza, 'dataScadenza');
+  const descrizioneRata =
+    input.titolo?.trim() || `Conguaglio Esercizio ${Math.trunc(input.annoEsercizio)}`;
+
+  const dettagliPerUnita: PreparaBollettiniConguaglioOutput['dettagliPerUnita'] = [];
+  const rateDettaglioGen: RataDettaglioGenerata[] = [];
+  let totaleConguagliCent = 0;
+
+  for (const item of input.conguagliDebito) {
+    const cent = normalizzaCentesimi(item.saldoDebitoCent);
+    if (cent <= 0) continue;
+
+    totaleConguagliCent = normalizzaCentesimi(totaleConguagliCent + cent);
+    const soggettoKey = item.soggettoId ?? item.utenteId ?? `UNITA:${item.unitaId}`;
+    const intestazione = item.intestazioneDestinatario.trim() || `Unità ${item.interno}`;
+
+    dettagliPerUnita.push({
+      conguaglioId: item.conguaglioId,
+      unitaId: item.unitaId,
+      interno: item.interno,
+      utenteId: item.utenteId,
+      soggettoId: item.soggettoId,
+      intestazioneDestinatario: intestazione,
+      importoDovutoCent: cent,
+      importoDovutoEuro: centsToEuro(cent),
+    });
+
+    rateDettaglioGen.push({
+      numeroRata: 1,
+      unitaId: item.unitaId,
+      interno: item.interno,
+      soggettoId: item.soggettoId,
+      utenteId: item.utenteId,
+      chiaveDestinatario: soggettoKey,
+      intestazioneDestinatario: intestazione,
+      millesimi: 0,
+      quotaCalcolataCent: cent,
+      restoArrotondamentoCent: 0,
+      importoDovutoCent: cent,
+      importoDovutoEuro: centsToEuro(cent),
+      importoPagatoCent: 0,
+      dataScadenza,
+      dataEsigibilita: dataScadenza,
+      statoRataModello: 'PIANIFICATA',
+      giaEmessaAlVenditore: false,
+      versioneMotoreCalcolo: VERSIONE_MOTORE_CALCOLO,
+    });
+  }
+
+  if (dettagliPerUnita.length === 0) {
+    throw new Error(
+      'Nessun conguaglio a debito da regolare: tutte le unità selezionate sono già in credito, pareggio o già regolate.',
+    );
+  }
+
+  const descrizioniPerRata = new Map<number, string>([[1, descrizioneRata]]);
+  const bollettiniProposti = raggruppaRateInBollettini({
+    rateDettaglio: rateDettaglioGen,
+    descrizioniPerRata,
+    numeroProgressivoIniziale: input.numeroProgressivoIniziale ?? 1,
+    anno: input.annoBollettini ?? Number(dataScadenza.slice(0, 4)),
+  });
+
+  return {
+    descrizioneRata,
+    dataScadenza,
+    totaleConguagliCent,
+    dettagliPerUnita,
+    bollettiniProposti,
+  };
 }

@@ -8,6 +8,7 @@ import {
   assertPreventivoModificabile,
   calcolaScadenzePianoRate,
   calcolaTotalePreventivoDaVoci,
+  classificaERaggruppaBollettini,
   creaNuovaVersionePreventivo,
   emettiBollettino,
   ErroreBollettinoEmessoImmutabile,
@@ -18,12 +19,15 @@ import {
   ErroreTransizioneBollettinoNonValida,
   ErroreTransizionePreventivoNonValida,
   eseguiControlliPreEmissione,
+  formattaNumeroOrdinaleRata,
   generaCsvTabella,
   generaPianoRate,
+  generaPianoRateSpesaStraordinaria,
   individuaBollettiniImpattatiDaRicalcolo,
   isBollettinoScaduto,
   normalizzaStatoBollettino,
   normalizzaStatoPreventivo,
+  preparaBollettiniConguaglio,
   preparaNotificheBollettinoEmesso,
   raggruppaRateInBollettini,
   registraIncassoSuBollettino,
@@ -1290,5 +1294,675 @@ describe('createContabilitaService — Preventivi, Piano Rate, Bollettini e Audi
     assert.equal(store.rate_dettaglio[0]!.data_esigibilita, '2026-04-20');
     assert.equal(store.riconciliazioni_log[0]!.bollettino_id, rett.nuovoBollettino.id);
     assert.equal(store.audit_logs.length, 0);
+  });
+
+  it('calcolaScadenzePianoRate usa etichette ordinali (1ª Rata, 2ª Rata, Rata unica) e prefisso per spese straordinarie', () => {
+    assert.equal(formattaNumeroOrdinaleRata(1, 1), 'Rata unica');
+    assert.equal(formattaNumeroOrdinaleRata(2, 4), '2ª Rata');
+
+    const pianoOrd = calcolaScadenzePianoRate({
+      primaScadenzaIso: '2026-01-31',
+      numeroRate: 4,
+      cadenzaMesi: 3,
+      annoEsercizio: 2026,
+    });
+    assert.deepEqual(
+      pianoOrd.scadenze.map((s) => s.descrizione),
+      [
+        '1ª Rata (1/4) Esercizio 2026',
+        '2ª Rata (2/4) Esercizio 2026',
+        '3ª Rata (3/4) Esercizio 2026',
+        '4ª Rata (4/4) Esercizio 2026',
+      ],
+    );
+
+    const unica = calcolaScadenzePianoRate({
+      primaScadenzaIso: '2026-05-01',
+      numeroRate: 1,
+      annoEsercizio: 2026,
+    });
+    assert.equal(unica.scadenze[0]!.descrizione, 'Rata unica Esercizio 2026');
+
+    const straord = calcolaScadenzePianoRate({
+      primaScadenzaIso: '2026-06-30',
+      numeroRate: 2,
+      cadenzaMesi: 2,
+      prefissoDescrizione: 'Spesa Straordinaria — Rifacimento tetto',
+    });
+    assert.deepEqual(
+      straord.scadenze.map((s) => s.descrizione),
+      [
+        'Spesa Straordinaria — Rifacimento tetto — 1ª Rata (1/2)',
+        'Spesa Straordinaria — Rifacimento tetto — 2ª Rata (2/2)',
+      ],
+    );
+  });
+
+  it('classificaERaggruppaBollettini separa 1ª Rata, 2ª Rata, 3ª Rata e Spesa Straordinaria collegando le bozze tramite bollettini_righe', () => {
+    const rateTestate = [
+      { id: 'rt-1', gestione_id: 'gest-ord', numero_rata: 1, data_scadenza: '2026-03-31', descrizione: '1ª Rata (1/3) Esercizio 2026' },
+      { id: 'rt-2', gestione_id: 'gest-ord', numero_rata: 2, data_scadenza: '2026-06-30', descrizione: '2ª Rata (2/3) Esercizio 2026' },
+      { id: 'rt-3', gestione_id: 'gest-ord', numero_rata: 3, data_scadenza: '2026-09-30', descrizione: '3ª Rata (3/3) Esercizio 2026' },
+      { id: 'rt-str', gestione_id: 'gest-str', numero_rata: 1, data_scadenza: '2026-07-15', descrizione: 'Spesa Straordinaria — Facciata (Rata unica)' },
+    ];
+    const rateDettagli = [
+      { id: 'rd-1a', rata_testata_id: 'rt-1', bollettino_id: null },
+      { id: 'rd-2a', rata_testata_id: 'rt-2', bollettino_id: null },
+      { id: 'rd-3a', rata_testata_id: 'rt-3', bollettino_id: null },
+      { id: 'rd-stra', rata_testata_id: 'rt-str', bollettino_id: null },
+    ];
+    const gestioni = [
+      { id: 'gest-ord', tipo: 'ORDINARIA', nome: 'Gestione Ordinaria' },
+      { id: 'gest-str', tipo: 'STRAORDINARIA', nome: 'Rifacimento Facciata' },
+    ];
+    const bollettini = [
+      { id: 'b-3', stato: 'BOZZA', totale_centesimi: 10_000, data_scadenza: '2026-09-30', causale_versamento: 'Avviso 3' },
+      { id: 'b-str', stato: 'BOZZA', totale_centesimi: 50_000, data_scadenza: '2026-07-15', causale_versamento: 'Spesa Straordinaria — Facciata' },
+      { id: 'b-1', stato: 'EMESSO', totale_centesimi: 10_000, data_scadenza: '2026-03-31', causale_versamento: 'Avviso 1' },
+      { id: 'b-2', stato: 'VERIFICATO', totale_centesimi: 10_000, data_scadenza: '2026-06-30', causale_versamento: 'Avviso 2' },
+    ];
+    const righeBollettini = [
+      { bollettino_id: 'b-1', rata_dettaglio_id: 'rd-1a', gestione_id: 'gest-ord', descrizione: '1ª Rata' },
+      { bollettino_id: 'b-2', rata_dettaglio_id: 'rd-2a', gestione_id: 'gest-ord', descrizione: '2ª Rata' },
+      { bollettino_id: 'b-3', rata_dettaglio_id: 'rd-3a', gestione_id: 'gest-ord', descrizione: '3ª Rata' },
+      { bollettino_id: 'b-str', rata_dettaglio_id: 'rd-stra', gestione_id: 'gest-str', descrizione: 'Spesa Straordinaria — Facciata' },
+    ];
+
+    const res = classificaERaggruppaBollettini({
+      bollettini,
+      righeBollettini,
+      rateTestate,
+      rateDettagli,
+      gestioni,
+    });
+
+    assert.equal(res.gruppi.length, 4);
+    assert.deepEqual(
+      res.gruppi.map((g) => g.titolo),
+      [
+        '1ª Rata (1/3) Esercizio 2026',
+        '2ª Rata (2/3) Esercizio 2026',
+        'Spesa Straordinaria — Facciata (Rata unica)',
+        '3ª Rata (3/3) Esercizio 2026',
+      ],
+    );
+    assert.equal(res.gruppi[0]!.tipo, 'ORDINARIA');
+    assert.equal(res.gruppi[0]!.bollettiniInBozza.length, 0);
+    assert.equal(res.gruppi[0]!.bollettiniEmessi.length, 1);
+
+    assert.equal(res.gruppi[1]!.bollettiniInBozza.length, 1);
+    assert.equal(res.gruppi[1]!.totaleBozzeCent, 10_000);
+
+    assert.equal(res.gruppi[2]!.tipo, 'STRAORDINARIA');
+    assert.equal(res.gruppi[2]!.bollettiniInBozza.length, 1);
+    assert.equal(res.gruppi[2]!.totaleBozzeCent, 50_000);
+
+    assert.equal(res.perBollettino.get('b-str')?.tipo, 'STRAORDINARIA');
+    assert.equal(res.perBollettino.get('b-2')?.numeroRata, 2);
+  });
+
+  it('generaPianoRateSpesaStraordinaria supporta quote esplicite, millesimi, più unità dello stesso proprietario e usufrutto -> nudo proprietario (RC-I5)', () => {
+    // Caso 1: quote esplicite su 2 rate, 2 unità dello stesso proprietario e 1 unità in usufrutto
+    const esplicito = generaPianoRateSpesaStraordinaria({
+      titoloSpesa: 'Rifacimento lastrico solare',
+      importoTotaleCent: 300_003, // 3.000,03 € non divisibile esattamente per 2
+      unita: [
+        {
+          unitaId: 'u-1',
+          interno: 'Int. 1',
+          millesimi: 300,
+          utenteId: 'prop-rossi',
+          soggettoId: 'sogg-rossi',
+          intestazione: 'Mario Rossi',
+        },
+        {
+          unitaId: 'u-2',
+          interno: 'Box 1',
+          millesimi: 100,
+          utenteId: 'prop-rossi',
+          soggettoId: 'sogg-rossi',
+          intestazione: 'Mario Rossi',
+        },
+        {
+          unitaId: 'u-3',
+          interno: 'Int. 2',
+          millesimi: 600,
+          titolarita: [
+            {
+              utenteId: 'usuf-verdi',
+              soggettoId: 'sogg-usuf',
+              intestazione: 'Usufruttuario Verdi',
+              ruoloTitolarita: 'USUFRUTTUARIO',
+              dataInizio: '2020-01-01',
+            },
+            {
+              utenteId: 'nudo-verdi',
+              soggettoId: 'sogg-nudo',
+              intestazione: 'Nudo Prop. Verdi',
+              ruoloTitolarita: 'NUDO_PROPRIETARIO',
+              dataInizio: '2020-01-01',
+            },
+          ],
+        },
+      ],
+      quoteEsplicitePerUnita: [
+        { unitaId: 'u-1', quotaTotaleCent: 100_001 },
+        { unitaId: 'u-2', quotaTotaleCent: 50_001 },
+        { unitaId: 'u-3', quotaTotaleCent: 150_001 },
+      ],
+      scadenze: [
+        { numeroRata: 1, dataScadenza: '2026-05-31', percentuale: 50 },
+        { numeroRata: 2, dataScadenza: '2026-08-31', percentuale: 50 },
+      ],
+    });
+
+    assert.equal(esplicito.rateTestata.length, 2);
+    // Quadratura complessiva al centesimo
+    const sommaRate = esplicito.rateTestata.reduce((acc, r) => acc + r.sommaQuoteUnitaCent, 0);
+    assert.equal(sommaRate, 300_003);
+
+    // Multi-unità di Mario Rossi raggruppata in 1 bollettino per scadenza (totale 2 bollettini per Rossi, 2 per Verdi)
+    assert.equal(esplicito.bollettiniProposti.length, 4);
+    const bollRossi = esplicito.bollettiniProposti.filter(
+      (b) => b.destinatarioSoggettoId === 'sogg-rossi',
+    );
+    assert.equal(bollRossi.length, 2);
+    assert.equal(bollRossi[0]!.isMultiUnita, true);
+    assert.equal(
+      bollRossi.reduce((acc, b) => acc + b.totaleCent, 0),
+      150_002,
+    );
+
+    // RC-I5: su spesa straordinaria paga il nudo proprietario, non l'usufruttuario
+    const bollVerdi = esplicito.bollettiniProposti.filter(
+      (b) => b.destinatarioSoggettoId === 'sogg-nudo',
+    );
+    assert.equal(bollVerdi.length, 2);
+    assert.equal(
+      bollVerdi.reduce((acc, b) => acc + b.totaleCent, 0),
+      150_001,
+    );
+
+    // Caso 2: ripartizione per millesimi in rata unica
+    const daMillesimi = generaPianoRateSpesaStraordinaria({
+      titoloSpesa: 'Spesa Straordinaria — Adeguamento ascensore',
+      importoTotaleCent: 100_000,
+      unita: [
+        { unitaId: 'u-1', interno: 'Int. 1', millesimi: 400, utenteId: 'prop-1', intestazione: 'Prop 1' },
+        { unitaId: 'u-2', interno: 'Int. 2', millesimi: 600, utenteId: 'prop-2', intestazione: 'Prop 2' },
+      ],
+      dataScadenzaDefault: '2026-07-15',
+    });
+    assert.equal(daMillesimi.titoloPulito, 'Adeguamento ascensore');
+    assert.equal(daMillesimi.rateTestata[0]!.descrizione, 'Spesa Straordinaria — Adeguamento ascensore (Rata unica)');
+    assert.equal(daMillesimi.bollettiniProposti[0]!.totaleCent, 40_000);
+    assert.equal(daMillesimi.bollettiniProposti[1]!.totaleCent, 60_000);
+  });
+
+  it('service: genera piano 2 rate + spesa straordinaria ed emette selettivamente SOLO la 1ª Rata lasciando in bozza 2ª Rata e Straordinaria', async () => {
+    const { db, store } = creaMockSupabase();
+    store.gestioni_esercizio = [];
+    store.riparti_spese = [
+      { id: 'rip-1', condominio_id: 'condo-1', movimento_id: 'mov-str-1', unita_id: 'u-1', importo_quota_centesimi: 60_000 },
+      { id: 'rip-2', condominio_id: 'condo-1', movimento_id: 'mov-str-1', unita_id: 'u-2', importo_quota_centesimi: 40_000 },
+    ];
+    const service = createContabilitaService(db, { auditClientSide: false });
+
+    // Preventivo approvato da 200,00 € in 2 rate con pubblicazione differita all'emissione
+    const { preventivo } = await service.creaPreventivo({
+      condominioId: 'condo-1',
+      esercizioId: 'es-2026',
+      voci: [{ descrizione: 'Gestione ordinaria', importoPrevistoCent: 20_000 }],
+      autoreId: 'admin-1',
+    });
+    await service.approvaPreventivo({
+      preventivoId: preventivo.id,
+      condominioId: 'condo-1',
+      dataAssemblea: '2026-02-10',
+      deliberaRiferimento: 'Delibera 1/2026',
+      autoreId: 'admin-1',
+    });
+
+    const unita = [
+      { unitaId: 'u-1', unitaInterno: 'Int. 1', millesimi: 600, utenteId: 'u-rossi', intestazioneDestinatario: 'Mario Rossi' },
+      { unitaId: 'u-2', unitaInterno: 'Int. 2', millesimi: 400, utenteId: 'u-verdi', intestazioneDestinatario: 'Luigi Verdi' },
+    ];
+
+    const pianoOrd = await service.generaPianoRateEBozzeBollettini({
+      condominioId: 'condo-1',
+      esercizioId: 'es-2026',
+      preventivoId: preventivo.id,
+      scadenzeRate: [
+        { numeroRata: 1, dataScadenza: '2026-03-31', descrizione: '1ª Rata (1/2) Esercizio 2026', percentuale: 50 },
+        { numeroRata: 2, dataScadenza: '2026-09-30', descrizione: '2ª Rata (2/2) Esercizio 2026', percentuale: 50 },
+      ],
+      unita,
+      pubblicaSubitoRate: false,
+      autoreId: 'admin-1',
+    });
+
+    assert.equal(pianoOrd.rateTestata.length, 2);
+    assert.equal(pianoOrd.rateTestata[0]!.pubblicata, false);
+    assert.equal(pianoOrd.rateTestata[1]!.pubblicata, false);
+    assert.equal(pianoOrd.bollettiniBozza.length, 4);
+
+    // Genera inoltre bollettini dedicati per una Spesa Straordinaria (usando riparti_spese del movimento)
+    const strRes = await service.generaBollettiniSpesaStraordinaria({
+      condominioId: 'condo-1',
+      esercizioId: 'es-2026',
+      titoloSpesa: 'Impermeabilizzazione terrazzo',
+      importoTotaleCent: 100_000,
+      movimentoId: 'mov-str-1',
+      deliberaRiferimento: 'Delibera straord. n. 5/2026',
+      scadenzeRate: [{ numeroRata: 1, dataScadenza: '2026-07-15', percentuale: 100 }],
+      unita,
+      pubblicaSubitoRate: false,
+      autoreId: 'admin-1',
+    });
+
+    assert.equal(strRes.gestione.tipo, 'STRAORDINARIA');
+    assert.equal(strRes.bollettiniBozza.length, 2);
+    assert.match(strRes.bollettiniBozza[0]!.bollettino.causale_versamento ?? '', /Spesa Straordinaria/);
+
+    // Classifica tutto: devono risultare 3 gruppi distinti (1ª Rata, Spesa Straordinaria, 2ª Rata)
+    const tuttiBollettini = await service.listBollettini('condo-1', { esercizioId: 'es-2026' });
+    const tutteRighe = await service.listBollettiniRighe(
+      'condo-1',
+      tuttiBollettini.map((b) => b.id),
+    );
+    const gestioni = await service.listGestioniEsercizio('condo-1', 'es-2026');
+    const classif = classificaERaggruppaBollettini({
+      bollettini: tuttiBollettini,
+      righeBollettini: tutteRighe,
+      rateTestate: store.rate_testata as Array<{
+        id: string;
+        gestione_id?: string | null;
+        numero_rata?: number | null;
+        data_scadenza: string;
+        descrizione: string;
+      }>,
+      rateDettagli: store.rate_dettaglio as Array<{
+        id: string;
+        rata_testata_id: string;
+        bollettino_id?: string | null;
+      }>,
+      gestioni,
+    });
+
+    assert.equal(classif.gruppi.length, 3);
+    assert.equal(classif.gruppi[0]!.titolo, '1ª Rata (1/2) Esercizio 2026');
+    assert.equal(classif.gruppi[1]!.tipo, 'STRAORDINARIA');
+    assert.equal(classif.gruppi[2]!.titolo, '2ª Rata (2/2) Esercizio 2026');
+
+    // Emette selettivamente SOLO la 1ª Rata
+    const idsPrimaRata = classif.gruppi[0]!.bollettiniInBozza.map((b) => b.id);
+    assert.equal(idsPrimaRata.length, 2);
+
+    const esitoEmissione = await service.emettiBollettiniInBlocco({
+      condominioId: 'condo-1',
+      bollettinoIds: idsPrimaRata,
+      confermatoDa: 'admin-1',
+      dataEmissione: '2026-03-01',
+    });
+    assert.equal(esitoEmissione.emessi.length, 2);
+    assert.equal(esitoEmissione.falliti.length, 0);
+
+    // Verifica: 1ª Rata pubblicata & bollettini EMESSI; 2ª Rata & Straordinaria ancora non pubblicati & in BOZZA
+    const rt1 = store.rate_testata!.find((r) => r.id === pianoOrd.rateTestata[0]!.id)!;
+    const rt2 = store.rate_testata!.find((r) => r.id === pianoOrd.rateTestata[1]!.id)!;
+    const rtStr = store.rate_testata!.find((r) => r.id === strRes.rateTestata[0]!.id)!;
+    assert.equal(rt1.pubblicata, true);
+    assert.equal(rt2.pubblicata, false);
+    assert.equal(rtStr.pubblicata, false);
+
+    const bollsDopo = await service.listBollettini('condo-1', { esercizioId: 'es-2026' });
+    const emessiIds = new Set(bollsDopo.filter((b) => b.stato === 'EMESSO').map((b) => b.id));
+    const bozzeCount = bollsDopo.filter((b) => b.stato === 'BOZZA').length;
+    assert.equal(emessiIds.size, 2);
+    assert.ok(idsPrimaRata.every((id) => emessiIds.has(id)));
+    assert.equal(bozzeCount, 4);
+  });
+
+  it('service: accorpa una Spesa Straordinaria dentro i bollettini in bozza della 2ª Rata e crea bollettino separato solo per eventuale nudo proprietario mancante', async () => {
+    const { db, store } = creaMockSupabase();
+    store.gestioni_esercizio = [];
+    store.rate_testata = [
+      {
+        id: 'rt-2',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-2026',
+        gestione_id: null,
+        numero_rata: 2,
+        data_scadenza: '2026-06-30',
+        descrizione: '2ª Rata (2/2) Esercizio 2026',
+        pubblicata: false,
+      },
+    ];
+    store.rate_dettaglio = [
+      {
+        id: 'rd-2-u1',
+        condominio_id: 'condo-1',
+        rata_testata_id: 'rt-2',
+        unita_id: 'u-1',
+        utente_id: 'prop-rossi',
+        soggetto_id: 'sogg-rossi',
+        importo_dovuto: 100,
+        importo_dovuto_centesimi: 10_000,
+        bollettino_id: 'boll-2-rossi',
+      },
+      {
+        id: 'rd-2-u2',
+        condominio_id: 'condo-1',
+        rata_testata_id: 'rt-2',
+        unita_id: 'u-2',
+        utente_id: 'usuf-verdi',
+        soggetto_id: 'sogg-usuf-verdi',
+        importo_dovuto: 150,
+        importo_dovuto_centesimi: 15_000,
+        bollettino_id: 'boll-2-usuf',
+      },
+    ];
+    store.bollettini = [
+      {
+        id: 'boll-2-rossi',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-2026',
+        anno: 2026,
+        numero_progressivo: 5,
+        destinatario_utente_id: 'prop-rossi',
+        destinatario_soggetto_id: 'sogg-rossi',
+        intestazione_destinatario: 'Mario Rossi',
+        totale_centesimi: 10_000,
+        importo_pagato_centesimi: 0,
+        data_scadenza: '2026-06-30',
+        stato: 'BOZZA',
+        causale_versamento: '2ª Rata (2/2) Esercizio 2026 — Avviso n. 5/2026',
+        versione_lock: 1,
+      },
+      {
+        id: 'boll-2-usuf',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-2026',
+        anno: 2026,
+        numero_progressivo: 6,
+        destinatario_utente_id: 'usuf-verdi',
+        destinatario_soggetto_id: 'sogg-usuf-verdi',
+        intestazione_destinatario: 'Usufruttuario Verdi',
+        totale_centesimi: 15_000,
+        importo_pagato_centesimi: 0,
+        data_scadenza: '2026-06-30',
+        stato: 'BOZZA',
+        causale_versamento: '2ª Rata (2/2) Esercizio 2026 — Avviso n. 6/2026',
+        versione_lock: 1,
+      },
+    ];
+    store.bollettini_righe = [
+      {
+        id: 'br-2-rossi',
+        condominio_id: 'condo-1',
+        bollettino_id: 'boll-2-rossi',
+        rata_dettaglio_id: 'rd-2-u1',
+        unita_id: 'u-1',
+        gestione_id: null,
+        descrizione: '2ª Rata — Int. 1',
+        importo_centesimi: 10_000,
+        data_scadenza: '2026-06-30',
+      },
+      {
+        id: 'br-2-usuf',
+        condominio_id: 'condo-1',
+        bollettino_id: 'boll-2-usuf',
+        rata_dettaglio_id: 'rd-2-u2',
+        unita_id: 'u-2',
+        gestione_id: null,
+        descrizione: '2ª Rata — Int. 2',
+        importo_centesimi: 15_000,
+        data_scadenza: '2026-06-30',
+      },
+    ];
+
+    const service = createContabilitaService(db, { auditClientSide: false });
+    const esito = await service.generaBollettiniSpesaStraordinaria({
+      condominioId: 'condo-1',
+      esercizioId: 'es-2026',
+      titoloSpesa: 'Ripristino cornicione',
+      importoTotaleCent: 100_000, // 1.000,00 € (400 € Rossi, 600 € Nudo Prop Verdi)
+      modalitaBollettino: 'ACCORPA_IN_RATA',
+      rataTestataTargetId: 'rt-2',
+      unita: [
+        {
+          unitaId: 'u-1',
+          interno: 'Int. 1',
+          millesimi: 400,
+          utenteId: 'prop-rossi',
+          soggettoId: 'sogg-rossi',
+          intestazione: 'Mario Rossi',
+        },
+        {
+          unitaId: 'u-2',
+          interno: 'Int. 2',
+          millesimi: 600,
+          titolarita: [
+            {
+              utenteId: 'usuf-verdi',
+              soggettoId: 'sogg-usuf-verdi',
+              intestazione: 'Usufruttuario Verdi',
+              ruoloTitolarita: 'USUFRUTTUARIO',
+              dataInizio: '2020-01-01',
+            },
+            {
+              utenteId: 'nudo-verdi',
+              soggettoId: 'sogg-nudo-verdi',
+              intestazione: 'Nudo Prop. Verdi',
+              ruoloTitolarita: 'NUDO_PROPRIETARIO',
+              dataInizio: '2020-01-01',
+            },
+          ],
+        },
+      ],
+      autoreId: 'admin-1',
+    });
+
+    // Mario Rossi accorpato sul suo bollettino di 2ª rata (100 + 400 = 500 €)
+    assert.equal(esito.bollettiniAggiornati?.length, 1);
+    const bollRossi = store.bollettini.find((b) => b.id === 'boll-2-rossi')!;
+    assert.equal(bollRossi.totale_centesimi, 50_000);
+    assert.match(String(bollRossi.causale_versamento), /Ripristino cornicione/);
+
+    // Il Nudo Proprietario (diverso dall'usufruttuario di 2ª rata) ottiene un bollettino separato da 600 €
+    assert.equal(esito.bollettiniBozza.length, 1);
+    assert.equal(esito.bollettiniBozza[0]!.bollettino.totale_centesimi, 60_000);
+    assert.equal(esito.bollettiniBozza[0]!.bollettino.destinatario_soggetto_id, 'sogg-nudo-verdi');
+
+    // Verifica classificazione: boll-2-rossi resta nel gruppo 2ª Rata ma con flag contieneStraordinaria = true
+    const tuttiBoll = await service.listBollettini('condo-1', { esercizioId: 'es-2026' });
+    const tutteRighe = await service.listBollettiniRighe(
+      'condo-1',
+      tuttiBoll.map((b) => b.id),
+    );
+    const classif = classificaERaggruppaBollettini({
+      bollettini: tuttiBoll,
+      righeBollettini: tutteRighe,
+      rateTestate: store.rate_testata as Array<{
+        id: string;
+        gestione_id?: string | null;
+        numero_rata?: number | null;
+        data_scadenza: string;
+        descrizione: string;
+      }>,
+      rateDettagli: store.rate_dettaglio as Array<{
+        id: string;
+        rata_testata_id: string;
+        bollettino_id?: string | null;
+      }>,
+      gestioni: store.gestioni_esercizio as Array<{ id: string; tipo: string; nome?: string | null }>,
+    });
+
+    const cRossi = classif.perBollettino.get('boll-2-rossi')!;
+    assert.equal(cRossi.tipo, 'ORDINARIA');
+    assert.equal(cRossi.contieneStraordinaria, true);
+    assert.equal(cRossi.titolo, '2ª Rata (2/2) Esercizio 2026');
+  });
+
+  it('preparaBollettiniConguaglio e service.generaBollettiniConguaglio creano bollettini a parte solo per unità a debito', async () => {
+    const pura = preparaBollettiniConguaglio({
+      annoEsercizio: 2026,
+      dataScadenza: '2027-01-31',
+      conguagliDebito: [
+        {
+          conguaglioId: 'c-1',
+          unitaId: 'u-1',
+          interno: 'Int. 1',
+          utenteId: 'prop-rossi',
+          soggettoId: 'sogg-rossi',
+          intestazioneDestinatario: 'Mario Rossi',
+          saldoDebitoCent: 12_000,
+        },
+        {
+          conguaglioId: 'c-2',
+          unitaId: 'u-2',
+          interno: 'Box 1',
+          utenteId: 'prop-rossi',
+          soggettoId: 'sogg-rossi',
+          intestazioneDestinatario: 'Mario Rossi',
+          saldoDebitoCent: 3_000,
+        },
+        {
+          conguaglioId: 'c-3',
+          unitaId: 'u-3',
+          interno: 'Int. 2',
+          utenteId: 'prop-verdi',
+          soggettoId: 'sogg-verdi',
+          intestazioneDestinatario: 'Luigi Verdi',
+          saldoDebitoCent: -5_000, // in credito: va ignorato
+        },
+      ],
+    });
+    assert.equal(pura.bollettiniProposti.length, 1);
+    assert.equal(pura.bollettiniProposti[0]!.totaleCent, 15_000);
+    assert.equal(pura.bollettiniProposti[0]!.righe.length, 2);
+
+    const { db, store } = creaMockSupabase();
+    store.esercizi_contabili = [
+      { id: 'es-2026', condominio_id: 'condo-1', anno: 2026, data_inizio: '2026-01-01', data_fine: '2026-12-31' },
+    ];
+    store.palazzi = [{ id: 'pal-1', condominio_id: 'condo-1' }];
+    store.unita_immobiliari = [
+      { id: 'u-1', palazzo_id: 'pal-1', interno: 'Int. 1' },
+      { id: 'u-2', palazzo_id: 'pal-1', interno: 'Int. 2' },
+    ];
+    store.anagrafiche_unita = [
+      { id: 'au-1', unita_id: 'u-1', utente_id: 'u-rossi', soggetto_id: 'sogg-rossi', ruolo_titolarita: 'PROPRIETARIO', is_referente_bollettino: true, data_fine: null },
+      { id: 'au-2', unita_id: 'u-2', utente_id: 'u-verdi', soggetto_id: 'sogg-verdi', ruolo_titolarita: 'PROPRIETARIO', is_referente_bollettino: true, data_fine: null },
+    ];
+    store.soggetti_contabili = [
+      { id: 'sogg-rossi', condominio_id: 'condo-1', nome_denominazione: 'Mario Rossi' },
+      { id: 'sogg-verdi', condominio_id: 'condo-1', nome_denominazione: 'Luigi Verdi' },
+    ];
+    store.utenti = [];
+    store.conguagli_unita = [
+      {
+        id: 'cg-deb',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-2026',
+        gestione_id: null,
+        unita_id: 'u-1',
+        utente_id: 'u-rossi',
+        soggetto_id: 'sogg-rossi',
+        periodo_da: '2026-01-01',
+        periodo_a: '2026-12-31',
+        quota_consuntivo_centesimi: 64_000,
+        rate_versate_centesimi: 50_000,
+        saldo_conguaglio_centesimi: 14_000, // Debito 140 €
+        modalita_regolazione: 'DA_REGOLARE',
+      },
+      {
+        id: 'cg-cred',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-2026',
+        gestione_id: null,
+        unita_id: 'u-2',
+        utente_id: 'u-verdi',
+        soggetto_id: 'sogg-verdi',
+        periodo_da: '2026-01-01',
+        periodo_a: '2026-12-31',
+        quota_consuntivo_centesimi: 40_000,
+        rate_versate_centesimi: 48_000,
+        saldo_conguaglio_centesimi: -8_000, // Credito 80 €
+        modalita_regolazione: 'DA_REGOLARE',
+      },
+    ];
+
+    const service = createContabilitaService(db, { auditClientSide: false });
+    const res = await service.generaBollettiniConguaglio({
+      condominioId: 'condo-1',
+      esercizioId: 'es-2026',
+      dataScadenza: '2027-01-31',
+      autoreId: 'admin-1',
+    });
+
+    assert.equal(res.bollettiniBozza.length, 1);
+    assert.equal(res.bollettiniBozza[0]!.bollettino.totale_centesimi, 14_000);
+    assert.match(String(res.bollettiniBozza[0]!.bollettino.causale_versamento), /Conguaglio Esercizio 2026/);
+    assert.equal(res.conguagliAggiornati.length, 1);
+    assert.equal(res.conguagliAggiornati[0]!.modalita_regolazione, 'COMPENSATO_RATA');
+    assert.ok(res.conguagliAggiornati[0]!.rata_compensazione_id);
+    // Il conguaglio a credito resta DA_REGOLARE
+    const cred = store.conguagli_unita.find((c) => c.id === 'cg-cred')!;
+    assert.equal(cred.modalita_regolazione, 'DA_REGOLARE');
+  });
+
+  it('service: riportaConguaglioNuovoEsercizio registra saldi_pregressi con centesimi sincronizzati', async () => {
+    const { db, store } = creaMockSupabase();
+    store.esercizi_contabili = [
+      { id: 'es-2026', condominio_id: 'condo-1', anno: 2026, data_inizio: '2026-01-01', data_fine: '2026-12-31' },
+      { id: 'es-2027', condominio_id: 'condo-1', anno: 2027, data_inizio: '2027-01-01', data_fine: '2027-12-31' },
+    ];
+    store.saldi_pregressi = [];
+    store.conguagli_unita = [
+      {
+        id: 'cg-deb-1',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-2026',
+        gestione_id: null,
+        unita_id: 'u-1',
+        utente_id: 'u-rossi',
+        soggetto_id: 'sogg-rossi',
+        saldo_conguaglio_centesimi: 14_050,
+        modalita_regolazione: 'DA_REGOLARE',
+      },
+      {
+        id: 'cg-cred-2',
+        condominio_id: 'condo-1',
+        esercizio_id: 'es-2026',
+        gestione_id: null,
+        unita_id: 'u-2',
+        utente_id: 'u-verdi',
+        soggetto_id: 'sogg-verdi',
+        saldo_conguaglio_centesimi: -8_525,
+        modalita_regolazione: 'DA_REGOLARE',
+      },
+    ];
+
+    const service = createContabilitaService(db, { auditClientSide: false });
+    const res1 = await service.riportaConguaglioNuovoEsercizio({
+      conguaglioId: 'cg-deb-1',
+      condominioId: 'condo-1',
+      esercizioDestinazioneId: 'es-2027',
+      autoreId: 'admin-1',
+    });
+    assert.equal(res1.conguaglio.modalita_regolazione, 'RIPORTATO_NUOVO_ESERCIZIO');
+    assert.equal(res1.saldoPregresso?.importo_centesimi, 14_050);
+    assert.equal(res1.saldoPregresso?.importo, 140.5);
+
+    const res2 = await service.riportaConguaglioNuovoEsercizio({
+      conguaglioId: 'cg-cred-2',
+      condominioId: 'condo-1',
+      esercizioDestinazioneId: 'es-2027',
+      autoreId: 'admin-1',
+    });
+    assert.equal(res2.conguaglio.modalita_regolazione, 'RIPORTATO_NUOVO_ESERCIZIO');
+    assert.equal(res2.saldoPregresso?.importo_centesimi, -8_525);
+    assert.equal(res2.saldoPregresso?.importo, -85.25);
   });
 });

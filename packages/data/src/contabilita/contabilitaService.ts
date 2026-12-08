@@ -99,6 +99,8 @@ import {
   creaNuovaVersionePreventivo as creaNuovaVersionePreventivoLogic,
   emettiBollettino as emettiBollettinoLogic,
   generaPianoRate,
+  generaPianoRateSpesaStraordinaria,
+  preparaBollettiniConguaglio,
   preparaNotificheBollettinoEmesso,
   rettificaBollettinoEmesso as rettificaBollettinoEmessoLogic,
   ripartisciTotaleSuRigheBollettino,
@@ -106,6 +108,7 @@ import {
   type ControlliPreEmissioneInput,
   type EventoAuditContabile,
   type GeneraPianoRateOutput,
+  type GeneraPianoRateSpesaStraordinariaOutput,
   type IncassoBollettinoInput,
   type OverridePreventivoNonApprovatoInput,
   type RettificaBollettinoEmessoOutput,
@@ -603,6 +606,77 @@ export interface GeneraPianoRateServiceOutput {
   }>;
   auditLogOverride: IAuditLog | null;
   avvisi: string[];
+}
+
+export interface GeneraBollettiniSpesaStraordinariaServiceInput {
+  condominioId: string;
+  esercizioId: string;
+  titoloSpesa: string;
+  importoTotaleCent: CentesimiInput;
+  tabellaMillesimaleId?: string | null;
+  movimentoId?: string | null;
+  deliberaRiferimento?: string | null;
+  dataDelibera?: string | null;
+  /** `'SEPARATO'` (default: crea bollettini dedicati) o `'ACCORPA_IN_RATA'` (aggiunge la quota straordinaria dentro i bollettini in bozza della rata scelta). */
+  modalitaBollettino?: 'SEPARATO' | 'ACCORPA_IN_RATA';
+  rataTestataTargetId?: string | null;
+  scadenzeRate?: readonly ScadenzaRataInput[];
+  dataScadenzaDefault?: string;
+  annoBollettini?: number;
+  primoProgressivoBollettino?: number;
+  unita?: readonly UnitaPianoRateInput[];
+  quoteEsplicitePerUnita?: ReadonlyArray<{ unitaId: string; quotaTotaleCent: CentesimiInput }>;
+  ibanAccredito?: string | null;
+  pubblicaSubitoRate?: boolean;
+  autoreId?: string | null;
+}
+
+export interface GeneraBollettiniSpesaStraordinariaServiceOutput {
+  gestione: IGestioneEsercizio;
+  pianoCalcolato: GeneraPianoRateSpesaStraordinariaOutput;
+  rateTestata: IRataTestata[];
+  rateDettaglio: IRataDettaglio[];
+  bollettiniBozza: Array<{
+    bollettino: IBollettino;
+    righe: IBollettinoRiga[];
+  }>;
+  bollettiniAggiornati?: Array<{
+    bollettino: IBollettino;
+    righeAggiunte: IBollettinoRiga[];
+  }>;
+}
+
+export interface GeneraBollettiniConguaglioServiceInput {
+  condominioId: string;
+  esercizioId: string;
+  dataScadenza: string;
+  conguaglioIds?: readonly string[];
+  titolo?: string | null;
+  ibanAccredito?: string | null;
+  pubblicaSubitoRate?: boolean;
+  autoreId?: string | null;
+}
+
+export interface GeneraBollettiniConguaglioServiceOutput {
+  rateTestata: IRataTestata;
+  rateDettaglio: IRataDettaglio[];
+  bollettiniBozza: Array<{
+    bollettino: IBollettino;
+    righe: IBollettinoRiga[];
+  }>;
+  conguagliAggiornati: IConguaglioUnita[];
+}
+
+export interface RiportaConguaglioNuovoEsercizioServiceInput {
+  conguaglioId: string;
+  condominioId: string;
+  esercizioDestinazioneId?: string | null;
+  autoreId?: string | null;
+}
+
+export interface RiportaConguaglioNuovoEsercizioServiceOutput {
+  conguaglio: IConguaglioUnita;
+  saldoPregresso: ISaldoPregresso | null;
 }
 
 export interface CreaBollettinoBozzaServiceInput {
@@ -3030,9 +3104,20 @@ export function createContabilitaService(
       }
 
       // Inserimento bollettini in stato BOZZA e relative righe (raggruppate per proprietario con più unità, T13)
+      const descrizioniRataByNumero = new Map<number, string>(
+        pianoCalcolato.rateTestata.map((rt) => [rt.numeroRata, rt.descrizione]),
+      );
       const bollettiniBozza: Array<{ bollettino: IBollettino; righe: IBollettinoRiga[] }> = [];
 
       for (const bollGen of pianoCalcolato.bollettiniProposti) {
+        const descRata =
+          bollGen.righe[0]?.numeroRata != null
+            ? descrizioniRataByNumero.get(bollGen.righe[0].numeroRata)
+            : undefined;
+        const causaleVersamento = descRata
+          ? `${descRata} — Avviso n. ${bollGen.numeroProgressivo}/${bollGen.anno}`
+          : `Bollettino n. ${bollGen.numeroProgressivo}/${bollGen.anno} — ${bollGen.intestazioneDestinatario}`;
+
         const bollPayload: TablesInsert<'bollettini'> = {
           condominio_id: input.condominioId,
           esercizio_id: input.esercizioId,
@@ -3047,7 +3132,7 @@ export function createContabilitaService(
           data_scadenza: bollGen.dataScadenza,
           stato: 'BOZZA',
           iban_accredito: input.ibanAccredito ?? null,
-          causale_versamento: `Bollettino n. ${bollGen.numeroProgressivo}/${bollGen.anno} — ${bollGen.intestazioneDestinatario}`,
+          causale_versamento: causaleVersamento,
           versione: 1,
           versione_lock: 1,
           versione_motore_calcolo: bollGen.versioneMotoreCalcolo,
@@ -3100,6 +3185,422 @@ export function createContabilitaService(
       return this.generaPianoRateEBozzeBollettini(input);
     },
 
+    /**
+     * Elenca le gestioni (ordinaria, straordinaria, riscaldamento) configurate per un esercizio.
+     */
+    async listGestioniEsercizio(
+      condominioId: string,
+      esercizioId: string,
+    ): Promise<IGestioneEsercizio[]> {
+      return unwrap(
+        await db
+          .from('gestioni_esercizio')
+          .select('*')
+          .eq('condominio_id', condominioId)
+          .eq('esercizio_id', esercizioId)
+          .order('created_at', { ascending: true }),
+      );
+    },
+
+    /**
+     * Genera i bollettini dedicati a una Spesa Straordinaria (rata unica o piano rateale separato),
+     * riutilizzando l'eventuale ripartizione già salvata sul movimento oppure ripartendo per millesimi.
+     */
+    async generaBollettiniSpesaStraordinaria(
+      input: GeneraBollettiniSpesaStraordinariaServiceInput,
+    ): Promise<GeneraBollettiniSpesaStraordinariaServiceOutput> {
+      const importoTotaleCent = normalizzaCentesimi(input.importoTotaleCent);
+      const titoloInput = (input.titoloSpesa ?? '').trim();
+      if (titoloInput.length < 2) {
+        throw new Error('Inserisci una descrizione valida (almeno 2 caratteri) per la spesa straordinaria.');
+      }
+      if (importoTotaleCent <= 0) {
+        throw new RangeError('L’importo totale della spesa straordinaria deve essere maggiore di zero.');
+      }
+
+      let unita = input.unita ? [...input.unita] : undefined;
+      if (!unita) {
+        const unitaRiparto = await caricaUnitaCondominioPerRiparto(input.condominioId);
+        const tab = await caricaTabellaMillesimalePerRiparto(
+          input.condominioId,
+          input.tabellaMillesimaleId,
+        );
+        const millesimiMap = new Map(tab.quote.map((q) => [q.unitaId, q.millesimi]));
+
+        unita = unitaRiparto.map((u) => ({
+          unitaId: u.id,
+          interno: u.interno,
+          unitaInterno: u.interno,
+          millesimi: millesimiMap.get(u.id) ?? 0,
+          utenteId: u.utenteId,
+          soggettoId: u.soggettoId,
+          intestazioneDestinatario: u.intestazioneDestinatario ?? undefined,
+        }));
+      }
+
+      let quoteEsplicite = input.quoteEsplicitePerUnita
+        ? [...input.quoteEsplicitePerUnita]
+        : undefined;
+      if (!quoteEsplicite && input.movimentoId) {
+        const { data: ripartiRows } = await db
+          .from('riparti_spese')
+          .select('unita_id, importo_quota_centesimi')
+          .eq('movimento_id', input.movimentoId)
+          .eq('condominio_id', input.condominioId);
+        if (ripartiRows && ripartiRows.length > 0) {
+          const sommaRiparti = ripartiRows.reduce(
+            (acc, r) => normalizzaCentesimi(acc + (r.importo_quota_centesimi ?? 0)),
+            0,
+          );
+          if (sommaRiparti === importoTotaleCent) {
+            quoteEsplicite = ripartiRows.map((r) => ({
+              unitaId: r.unita_id,
+              quotaTotaleCent: r.importo_quota_centesimi,
+            }));
+          }
+        }
+      }
+
+      const annoBollettini =
+        input.annoBollettini ?? Number(new Date().toISOString().slice(0, 4));
+      const primoProgressivo =
+        input.primoProgressivoBollettino ??
+        (await prossimoProgressivoBollettino(input.condominioId, annoBollettini));
+
+      const titoloPulito =
+        titoloInput.replace(/^spesa\s+straordinaria\s*[—–-]\s*/i, '').trim() || titoloInput;
+
+      // Se richiesto di accorpare dentro una rata esistente in bozza, valida subito la rata target e carica le bozze
+      const isAccorpa = input.modalitaBollettino === 'ACCORPA_IN_RATA';
+      let scadenzeEffettive = input.scadenzeRate;
+      const candidateBozze: Array<{ bollettino: IBollettino; unitaIds: Set<string> }> = [];
+
+      if (isAccorpa) {
+        if (!input.rataTestataTargetId) {
+          throw new Error('Seleziona la rata in bozza in cui accorpare la spesa straordinaria.');
+        }
+        const targetTestata = unwrap(
+          await db
+            .from('rate_testata')
+            .select('*')
+            .eq('id', input.rataTestataTargetId)
+            .single(),
+        );
+        const dettTarget = unwrap(
+          await db
+            .from('rate_dettaglio')
+            .select('id, unita_id, bollettino_id')
+            .eq('rata_testata_id', targetTestata.id),
+        );
+        const dettIdsTarget = dettTarget.map((d) => d.id);
+        const righeTarget = dettIdsTarget.length
+          ? unwrap(
+              await db
+                .from('bollettini_righe')
+                .select('*')
+                .eq('condominio_id', input.condominioId)
+                .in('rata_dettaglio_id', dettIdsTarget),
+            )
+          : [];
+        const bollIdsTarget = Array.from(
+          new Set([
+            ...righeTarget.map((r) => r.bollettino_id),
+            ...dettTarget
+              .map((d) => d.bollettino_id)
+              .filter((id): id is string => typeof id === 'string' && id.length > 0),
+          ]),
+        );
+        const bozzeRaw = bollIdsTarget.length
+          ? unwrap(
+              await db
+                .from('bollettini')
+                .select('*')
+                .eq('condominio_id', input.condominioId)
+                .in('id', bollIdsTarget),
+            ).filter((b) => b.stato === 'BOZZA' || b.stato === 'VERIFICATO')
+          : [];
+
+        if (bozzeRaw.length === 0) {
+          throw new Error(
+            'La rata selezionata non ha bollettini in bozza su cui accorpare la spesa straordinaria. Scegli un’altra rata in bozza oppure genera bollettini a parte.',
+          );
+        }
+
+        const tutteRigheBozze = unwrap(
+          await db
+            .from('bollettini_righe')
+            .select('bollettino_id, unita_id')
+            .eq('condominio_id', input.condominioId)
+            .in(
+              'bollettino_id',
+              bozzeRaw.map((b) => b.id),
+            ),
+        );
+        for (const b of bozzeRaw) {
+          const unitSet = new Set<string>(
+            tutteRigheBozze.filter((r) => r.bollettino_id === b.id).map((r) => r.unita_id),
+          );
+          for (const d of dettTarget) {
+            if (d.bollettino_id === b.id) unitSet.add(d.unita_id);
+          }
+          candidateBozze.push({ bollettino: b, unitaIds: unitSet });
+        }
+
+        scadenzeEffettive = [
+          {
+            numeroRata: 1,
+            dataScadenza: targetTestata.data_scadenza,
+            percentuale: 100,
+          },
+        ];
+      }
+
+      const gestione = unwrap(
+        await db
+          .from('gestioni_esercizio')
+          .insert({
+            condominio_id: input.condominioId,
+            esercizio_id: input.esercizioId,
+            tipo: 'STRAORDINARIA',
+            nome: titoloPulito,
+            descrizione: titoloPulito,
+            delibera_riferimento: input.deliberaRiferimento?.trim() || null,
+            data_delibera: input.dataDelibera || null,
+            importo_lavori_centesimi: importoTotaleCent,
+            stato: 'ATTIVA',
+            autore_id: input.autoreId ?? null,
+          })
+          .select('*')
+          .single(),
+      );
+
+      const pianoCalcolato = generaPianoRateSpesaStraordinaria({
+        condominioId: input.condominioId,
+        esercizioId: input.esercizioId,
+        gestioneId: gestione.id,
+        titoloSpesa: titoloPulito,
+        importoTotaleCent,
+        unita,
+        quoteEsplicitePerUnita: quoteEsplicite,
+        scadenze: scadenzeEffettive,
+        dataScadenzaDefault: input.dataScadenzaDefault,
+        numeroProgressivoInizialeBollettini: primoProgressivo,
+        annoBollettini,
+      });
+
+      const rateTestataInserite: IRataTestata[] = [];
+      const rateDettaglioInserite: IRataDettaglio[] = [];
+      const mappaRataDettaglioId = new Map<string, string>();
+
+      for (const rataGen of pianoCalcolato.rateTestata) {
+        const testataPayload: TablesInsert<'rate_testata'> = {
+          condominio_id: input.condominioId,
+          esercizio_id: input.esercizioId,
+          gestione_id: gestione.id,
+          preventivo_id: null,
+          versione_preventivo: 1,
+          stato_preventivo: 'APPROVATO',
+          data_approvazione_preventivo: input.dataDelibera || null,
+          delibera_approvazione: input.deliberaRiferimento?.trim() || null,
+          emessa_con_override: false,
+          motivo_override: null,
+          delibera_override: null,
+          numero_rata: rataGen.numeroRata,
+          percentuale_preventivo: rataGen.percentualePreventivo,
+          tabella_millesimale_id: input.tabellaMillesimaleId ?? null,
+          data_scadenza: rataGen.dataScadenza,
+          descrizione: rataGen.descrizione,
+          pubblicata: isAccorpa ? false : Boolean(input.pubblicaSubitoRate),
+          autore_id: input.autoreId ?? null,
+        };
+
+        const testataRow = unwrap(
+          await db.from('rate_testata').insert(testataPayload).select('*').single(),
+        );
+        rateTestataInserite.push(testataRow);
+
+        const dettagliPayload: TablesInsert<'rate_dettaglio'>[] = rataGen.dettagli.map(
+          (d) => ({
+            condominio_id: input.condominioId,
+            rata_testata_id: testataRow.id,
+            unita_id: d.unitaId,
+            utente_id: d.utenteId,
+            soggetto_id: d.soggettoId,
+            obbligato_in_solido_utente_id: null,
+            importo_dovuto: centsToEuro(d.importoDovutoCent),
+            importo_pagato: 0,
+            importo_dovuto_centesimi: d.importoDovutoCent,
+            importo_pagato_centesimi: 0,
+            stato: 'DA_PAGARE',
+            stato_rata_modello: d.statoRataModello,
+            data_esigibilita: d.dataEsigibilita,
+            versione_motore_calcolo: d.versioneMotoreCalcolo,
+            autore_id: input.autoreId ?? null,
+          }),
+        );
+
+        const dettagliRows = unwrap(
+          await db.from('rate_dettaglio').insert(dettagliPayload).select('*'),
+        );
+        rateDettaglioInserite.push(...dettagliRows);
+
+        for (const dRow of dettagliRows) {
+          mappaRataDettaglioId.set(`${rataGen.numeroRata}::${dRow.unita_id}`, dRow.id);
+        }
+      }
+
+      const descrizioniRataByNumero = new Map<number, string>(
+        pianoCalcolato.rateTestata.map((rt) => [rt.numeroRata, rt.descrizione]),
+      );
+      const bollettiniBozza: Array<{ bollettino: IBollettino; righe: IBollettinoRiga[] }> = [];
+      const bollettiniAggiornati: Array<{ bollettino: IBollettino; righeAggiunte: IBollettinoRiga[] }> = [];
+      let nextProgFallback = primoProgressivo;
+
+      for (const bollGen of pianoCalcolato.bollettiniProposti) {
+        if (isAccorpa) {
+          const bollHaPayer = Boolean(
+            bollGen.destinatarioSoggettoId || bollGen.destinatarioUtenteId,
+          );
+          const matchedEntry = candidateBozze.find((cand) => {
+            if (
+              bollGen.destinatarioSoggettoId &&
+              cand.bollettino.destinatario_soggetto_id === bollGen.destinatarioSoggettoId
+            ) {
+              return true;
+            }
+            if (
+              bollGen.destinatarioUtenteId &&
+              cand.bollettino.destinatario_utente_id === bollGen.destinatarioUtenteId
+            ) {
+              return true;
+            }
+            const candHaPayer = Boolean(
+              cand.bollettino.destinatario_soggetto_id || cand.bollettino.destinatario_utente_id,
+            );
+            // Non accorpare sullo stesso immobile se i soggetti paganti sono esplicitamente diversi (es. usufruttuario vs nudo proprietario RC-I5)
+            if (bollHaPayer && candHaPayer) {
+              return false;
+            }
+            return bollGen.unitaIds.some((uId) => cand.unitaIds.has(uId));
+          });
+
+          if (matchedEntry) {
+            const existing = matchedEntry.bollettino;
+            const righePayload: TablesInsert<'bollettini_righe'>[] = bollGen.righe.map((r) => ({
+              condominio_id: input.condominioId,
+              bollettino_id: existing.id,
+              rata_dettaglio_id:
+                mappaRataDettaglioId.get(`${r.numeroRata}::${r.unitaId}`) ?? null,
+              unita_id: r.unitaId,
+              gestione_id: gestione.id,
+              descrizione: r.descrizione,
+              importo_centesimi: r.importoCent,
+              data_scadenza: existing.data_scadenza,
+            }));
+
+            const righeAggiunte = unwrap(
+              await db.from('bollettini_righe').insert(righePayload).select('*'),
+            );
+
+            const nuovoTotale = normalizzaCentesimi(
+              existing.totale_centesimi + bollGen.totaleCent,
+            );
+            const suffissoCausale = `Spesa Straordinaria: ${titoloPulito}`;
+            const causaleBase = (existing.causale_versamento ?? '').trim();
+            const nuovaCausale = causaleBase.includes(titoloPulito)
+              ? causaleBase
+              : causaleBase
+                ? `${causaleBase} + ${suffissoCausale}`
+                : suffissoCausale;
+
+            const updatedBoll = unwrap(
+              await db
+                .from('bollettini')
+                .update({
+                  totale_centesimi: nuovoTotale,
+                  stato: 'BOZZA',
+                  versione_lock: (existing.versione_lock ?? 1) + 1,
+                  causale_versamento: nuovaCausale,
+                })
+                .eq('id', existing.id)
+                .eq('condominio_id', input.condominioId)
+                .select('*')
+                .single(),
+            );
+            matchedEntry.bollettino = updatedBoll;
+            for (const uId of bollGen.unitaIds) matchedEntry.unitaIds.add(uId);
+
+            bollettiniAggiornati.push({ bollettino: updatedBoll, righeAggiunte });
+            continue;
+          }
+        }
+
+        const numProgEffettivo = isAccorpa ? nextProgFallback++ : bollGen.numeroProgressivo;
+        const descRata =
+          bollGen.righe[0]?.numeroRata != null
+            ? descrizioniRataByNumero.get(bollGen.righe[0].numeroRata)
+            : undefined;
+        const causaleVersamento = descRata
+          ? `${descRata} — Avviso n. ${numProgEffettivo}/${bollGen.anno}`
+          : `Spesa Straordinaria — ${titoloPulito} — Avviso n. ${numProgEffettivo}/${bollGen.anno}`;
+
+        const bollPayload: TablesInsert<'bollettini'> = {
+          condominio_id: input.condominioId,
+          esercizio_id: input.esercizioId,
+          anno: bollGen.anno,
+          numero_progressivo: numProgEffettivo,
+          destinatario_utente_id: bollGen.destinatarioUtenteId,
+          destinatario_soggetto_id: bollGen.destinatarioSoggettoId,
+          intestazione_destinatario: bollGen.intestazioneDestinatario,
+          totale_centesimi: bollGen.totaleCent,
+          importo_pagato_centesimi: 0,
+          data_emissione: null,
+          data_scadenza: bollGen.dataScadenza,
+          stato: 'BOZZA',
+          iban_accredito: input.ibanAccredito ?? null,
+          causale_versamento: causaleVersamento,
+          versione: 1,
+          versione_lock: 1,
+          versione_motore_calcolo: bollGen.versioneMotoreCalcolo,
+          autore_id: input.autoreId ?? null,
+        };
+
+        const bollettinoRow = unwrap(
+          await db.from('bollettini').insert(bollPayload).select('*').single(),
+        );
+
+        const righePayload: TablesInsert<'bollettini_righe'>[] = bollGen.righe.map((r) => ({
+          condominio_id: input.condominioId,
+          bollettino_id: bollettinoRow.id,
+          rata_dettaglio_id:
+            mappaRataDettaglioId.get(`${r.numeroRata}::${r.unitaId}`) ?? null,
+          unita_id: r.unitaId,
+          gestione_id: gestione.id,
+          descrizione: r.descrizione,
+          importo_centesimi: r.importoCent,
+          data_scadenza: r.dataScadenza,
+        }));
+
+        const righeRows = unwrap(
+          await db.from('bollettini_righe').insert(righePayload).select('*'),
+        );
+
+        bollettiniBozza.push({
+          bollettino: bollettinoRow,
+          righe: righeRows,
+        });
+      }
+
+      return {
+        gestione,
+        pianoCalcolato,
+        rateTestata: rateTestataInserite,
+        rateDettaglio: rateDettaglioInserite,
+        bollettiniBozza,
+        ...(isAccorpa ? { bollettiniAggiornati } : {}),
+      };
+    },
+
     // =========================================================================
     // 7. CICLO DI VITA DEI BOLLETTINI E RETTIFICA (RC-E1..E6, T11, T14)
     // =========================================================================
@@ -3133,6 +3634,23 @@ export function createContabilitaService(
       if (filtri.anno !== undefined) query = query.eq('anno', filtri.anno);
 
       return unwrap(await query.order('numero_progressivo', { ascending: true }));
+    },
+
+    /**
+     * Elenca le righe analitiche dei bollettini indicati (utile per classificarli per rata o gestione).
+     */
+    async listBollettiniRighe(
+      condominioId: string,
+      bollettinoIds: readonly string[],
+    ): Promise<IBollettinoRiga[]> {
+      if (bollettinoIds.length === 0) return [];
+      return unwrap(
+        await db
+          .from('bollettini_righe')
+          .select('*')
+          .eq('condominio_id', condominioId)
+          .in('bollettino_id', [...bollettinoIds]),
+      );
     },
 
     /**
@@ -3332,6 +3850,25 @@ export function createContabilitaService(
             .in('id', rataDettaglioIds)
             .eq('condominio_id', input.condominioId),
         );
+
+        // Pubblica automaticamente le sole rate_testata collegate a questo bollettino emesso
+        const { data: detRows } = await db
+          .from('rate_dettaglio')
+          .select('rata_testata_id')
+          .in('id', rataDettaglioIds);
+        const testataIds = Array.from(
+          new Set(
+            (detRows ?? [])
+              .map((r) => r.rata_testata_id)
+              .filter((id): id is string => typeof id === 'string' && id.length > 0),
+          ),
+        );
+        if (testataIds.length > 0) {
+          await db
+            .from('rate_testata')
+            .update({ pubblicata: true })
+            .in('id', testataIds);
+        }
       }
 
       const auditLog = await registraEventoAudit(esito.eventoAudit);
@@ -5513,11 +6050,41 @@ export function createContabilitaService(
           await db
             .from('rate_dettaglio')
             .update({
-              importo_dovuto: regolazione.nuovoImportoPrimaRataCent / 100,
+              importo_dovuto: centsToEuro(regolazione.nuovoImportoPrimaRataCent),
               importo_dovuto_centesimi: regolazione.nuovoImportoPrimaRataCent,
             })
             .eq('id', rata.id),
         );
+
+        // Se la prima rata ha già una riga su un bollettino ancora in bozza/verificato, aggiorna importo riga e totale bollettino
+        const { data: righeBoll } = await db
+          .from('bollettini_righe')
+          .select('*')
+          .eq('condominio_id', input.condominioId)
+          .eq('rata_dettaglio_id', rata.id);
+        for (const rb of righeBoll ?? []) {
+          const { data: boll } = await db
+            .from('bollettini')
+            .select('*')
+            .eq('id', rb.bollettino_id)
+            .eq('condominio_id', input.condominioId)
+            .maybeSingle();
+          if (!boll || (boll.stato !== 'BOZZA' && boll.stato !== 'VERIFICATO')) continue;
+          const deltaCent = regolazione.nuovoImportoPrimaRataCent - rb.importo_centesimi;
+          await db
+            .from('bollettini_righe')
+            .update({ importo_centesimi: regolazione.nuovoImportoPrimaRataCent })
+            .eq('id', rb.id)
+            .eq('condominio_id', input.condominioId);
+          await db
+            .from('bollettini')
+            .update({
+              totale_centesimi: Math.max(0, normalizzaCentesimi(boll.totale_centesimi + deltaCent)),
+              versione_lock: (boll.versione_lock ?? 1) + 1,
+            })
+            .eq('id', boll.id)
+            .eq('condominio_id', input.condominioId);
+        }
       }
 
       const aggiornato = unwrap(
@@ -5535,6 +6102,274 @@ export function createContabilitaService(
       );
       const auditLog = await registraEventoAudit(regolazione.eventoAudit);
       return { conguaglio: aggiornato, regolazione, auditLog };
+    },
+
+    /**
+     * Genera i bollettini di conguaglio a parte per le sole unità con saldo a DEBITO ancora da regolare,
+     * creando una rata dedicata (`Conguaglio Esercizio YYYY`) e aggiornando lo stato dei conguagli.
+     */
+    async generaBollettiniConguaglio(
+      input: GeneraBollettiniConguaglioServiceInput,
+    ): Promise<GeneraBollettiniConguaglioServiceOutput> {
+      const esercizio = await caricaEsercizio(input.condominioId, input.esercizioId);
+      const tuttiConguagli = await this.listConguagliEsercizio(input.condominioId, input.esercizioId);
+      const filtroIds = input.conguaglioIds && input.conguaglioIds.length > 0 ? new Set(input.conguaglioIds) : null;
+
+      const candidati = tuttiConguagli.filter(
+        (c) =>
+          c.saldo_conguaglio_centesimi > 0 &&
+          (!c.modalita_regolazione || c.modalita_regolazione === 'DA_REGOLARE') &&
+          (!filtroIds || filtroIds.has(c.id)),
+      );
+
+      if (candidati.length === 0) {
+        throw new Error(
+          'Nessun conguaglio a debito ancora da regolare per generare i bollettini.',
+        );
+      }
+
+      const unitaRiparto = await caricaUnitaCondominioPerRiparto(input.condominioId);
+      const unitaMap = new Map(unitaRiparto.map((u) => [u.id, u]));
+
+      const annoBollettini = Number(input.dataScadenza.trim().slice(0, 4)) || esercizio.anno;
+      const primoProgressivo = await prossimoProgressivoBollettino(
+        input.condominioId,
+        annoBollettini,
+      );
+
+      const piano = preparaBollettiniConguaglio({
+        annoEsercizio: esercizio.anno,
+        dataScadenza: input.dataScadenza,
+        titolo: input.titolo,
+        numeroProgressivoIniziale: primoProgressivo,
+        annoBollettini,
+        conguagliDebito: candidati.map((c) => {
+          const u = unitaMap.get(c.unita_id);
+          return {
+            conguaglioId: c.id,
+            unitaId: c.unita_id,
+            interno: u?.interno ?? c.unita_id.slice(0, 8),
+            utenteId: c.utente_id ?? u?.utenteId ?? null,
+            soggettoId: c.soggetto_id ?? u?.soggettoId ?? null,
+            intestazioneDestinatario:
+              u?.intestazioneDestinatario ?? `Unità ${u?.interno ?? c.unita_id.slice(0, 8)}`,
+            saldoDebitoCent: c.saldo_conguaglio_centesimi,
+          };
+        }),
+      });
+
+      const rateTestata = unwrap(
+        await db
+          .from('rate_testata')
+          .insert({
+            condominio_id: input.condominioId,
+            esercizio_id: input.esercizioId,
+            gestione_id: null,
+            preventivo_id: null,
+            versione_preventivo: 1,
+            stato_preventivo: 'APPROVATO',
+            numero_rata: null,
+            data_scadenza: piano.dataScadenza,
+            descrizione: piano.descrizioneRata,
+            pubblicata: Boolean(input.pubblicaSubitoRate),
+            autore_id: input.autoreId ?? null,
+          })
+          .select('*')
+          .single(),
+      );
+
+      const dettagliPayload: TablesInsert<'rate_dettaglio'>[] = piano.dettagliPerUnita.map((d) => ({
+        condominio_id: input.condominioId,
+        rata_testata_id: rateTestata.id,
+        unita_id: d.unitaId,
+        utente_id: d.utenteId,
+        soggetto_id: d.soggettoId,
+        obbligato_in_solido_utente_id: null,
+        importo_dovuto: centsToEuro(d.importoDovutoCent),
+        importo_pagato: 0,
+        importo_dovuto_centesimi: d.importoDovutoCent,
+        importo_pagato_centesimi: 0,
+        stato: 'DA_PAGARE',
+        stato_rata_modello: 'PIANIFICATA',
+        data_esigibilita: piano.dataScadenza,
+        versione_motore_calcolo: VERSIONE_MOTORE_CALCOLO,
+        autore_id: input.autoreId ?? null,
+      }));
+
+      const rateDettaglio = unwrap(
+        await db.from('rate_dettaglio').insert(dettagliPayload).select('*'),
+      );
+      const mappaRataDettaglioByUnita = new Map<string, string>(
+        rateDettaglio.map((d) => [d.unita_id, d.id]),
+      );
+
+      const bollettiniBozza: Array<{ bollettino: IBollettino; righe: IBollettinoRiga[] }> = [];
+      for (const bollGen of piano.bollettiniProposti) {
+        const bollettinoRow = unwrap(
+          await db
+            .from('bollettini')
+            .insert({
+              condominio_id: input.condominioId,
+              esercizio_id: input.esercizioId,
+              anno: bollGen.anno,
+              numero_progressivo: bollGen.numeroProgressivo,
+              destinatario_utente_id: bollGen.destinatarioUtenteId,
+              destinatario_soggetto_id: bollGen.destinatarioSoggettoId,
+              intestazione_destinatario: bollGen.intestazioneDestinatario,
+              totale_centesimi: bollGen.totaleCent,
+              importo_pagato_centesimi: 0,
+              data_emissione: null,
+              data_scadenza: bollGen.dataScadenza,
+              stato: 'BOZZA',
+              iban_accredito: input.ibanAccredito ?? null,
+              causale_versamento: `${piano.descrizioneRata} — Avviso n. ${bollGen.numeroProgressivo}/${bollGen.anno}`,
+              versione: 1,
+              versione_lock: 1,
+              versione_motore_calcolo: bollGen.versioneMotoreCalcolo,
+              autore_id: input.autoreId ?? null,
+            })
+            .select('*')
+            .single(),
+        );
+
+        const righePayload: TablesInsert<'bollettini_righe'>[] = bollGen.righe.map((r) => ({
+          condominio_id: input.condominioId,
+          bollettino_id: bollettinoRow.id,
+          rata_dettaglio_id: mappaRataDettaglioByUnita.get(r.unitaId) ?? null,
+          unita_id: r.unitaId,
+          gestione_id: null,
+          descrizione: r.descrizione,
+          importo_centesimi: r.importoCent,
+          data_scadenza: r.dataScadenza,
+        }));
+
+        const righeRows = unwrap(
+          await db.from('bollettini_righe').insert(righePayload).select('*'),
+        );
+
+        bollettiniBozza.push({ bollettino: bollettinoRow, righe: righeRows });
+      }
+
+      const conguagliAggiornati: IConguaglioUnita[] = [];
+      for (const c of candidati) {
+        const rataDettId = mappaRataDettaglioByUnita.get(c.unita_id) ?? null;
+        const aggiornato = unwrap(
+          await db
+            .from('conguagli_unita')
+            .update({
+              modalita_regolazione: 'COMPENSATO_RATA',
+              rata_compensazione_id: rataDettId,
+              autore_id: input.autoreId ?? c.autore_id ?? null,
+            })
+            .eq('id', c.id)
+            .eq('condominio_id', input.condominioId)
+            .select('*')
+            .single(),
+        );
+        conguagliAggiornati.push(aggiornato);
+      }
+
+      return {
+        rateTestata,
+        rateDettaglio,
+        bollettiniBozza,
+        conguagliAggiornati,
+      };
+    },
+
+    /**
+     * Riporta un saldo di conguaglio (debito o credito) sul nuovo esercizio contabile come saldo pregresso
+     * e aggiorna `conguagli_unita.modalita_regolazione = 'RIPORTATO_NUOVO_ESERCIZIO'`.
+     */
+    async riportaConguaglioNuovoEsercizio(
+      input: RiportaConguaglioNuovoEsercizioServiceInput,
+    ): Promise<RiportaConguaglioNuovoEsercizioServiceOutput> {
+      const conguaglio = unwrap(
+        await db
+          .from('conguagli_unita')
+          .select('*')
+          .eq('id', input.conguaglioId)
+          .eq('condominio_id', input.condominioId)
+          .single(),
+      );
+      if (conguaglio.modalita_regolazione && conguaglio.modalita_regolazione !== 'DA_REGOLARE') {
+        throw new Error(`Il conguaglio è già stato regolato (${conguaglio.modalita_regolazione}).`);
+      }
+      const saldoCent = normalizzaCentesimi(conguaglio.saldo_conguaglio_centesimi);
+      if (saldoCent === 0) {
+        throw new Error('Un conguaglio in pareggio non richiede riporto al nuovo esercizio.');
+      }
+
+      let saldoPregresso: ISaldoPregresso | null = null;
+      if (input.esercizioDestinazioneId) {
+        const esercizioOrig = await caricaEsercizio(input.condominioId, conguaglio.esercizio_id);
+        const { data: esistente } = await db
+          .from('saldi_pregressi')
+          .select('*')
+          .eq('esercizio_id', input.esercizioDestinazioneId)
+          .eq('unita_id', conguaglio.unita_id)
+          .maybeSingle();
+
+        if (esistente) {
+          const precedenteCent =
+            esistente.importo_centesimi ?? Math.round(Number(esistente.importo ?? 0) * 100);
+          const nuovoCent = normalizzaCentesimi(precedenteCent + saldoCent);
+          saldoPregresso = unwrap(
+            await db
+              .from('saldi_pregressi')
+              .update({
+                importo: centsToEuro(nuovoCent),
+                importo_centesimi: nuovoCent,
+                note: [
+                  esistente.note,
+                  `Riporto conguaglio esercizio ${esercizioOrig.anno}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+                autore_id: input.autoreId ?? esistente.autore_id ?? null,
+              })
+              .eq('id', esistente.id)
+              .select('*')
+              .single(),
+          );
+        } else {
+          saldoPregresso = unwrap(
+            await db
+              .from('saldi_pregressi')
+              .insert({
+                condominio_id: input.condominioId,
+                esercizio_id: input.esercizioDestinazioneId,
+                gestione_id: conguaglio.gestione_id,
+                unita_id: conguaglio.unita_id,
+                utente_id: conguaglio.utente_id,
+                soggetto_id: conguaglio.soggetto_id,
+                anno_competenza: esercizioOrig.anno,
+                importo: centsToEuro(saldoCent),
+                importo_centesimi: saldoCent,
+                importo_pagato_centesimi: 0,
+                note: `Riporto conguaglio esercizio ${esercizioOrig.anno}`,
+                autore_id: input.autoreId ?? null,
+              })
+              .select('*')
+              .single(),
+          );
+        }
+      }
+
+      const aggiornato = unwrap(
+        await db
+          .from('conguagli_unita')
+          .update({
+            modalita_regolazione: 'RIPORTATO_NUOVO_ESERCIZIO',
+            autore_id: input.autoreId ?? conguaglio.autore_id ?? null,
+          })
+          .eq('id', conguaglio.id)
+          .eq('condominio_id', input.condominioId)
+          .select('*')
+          .single(),
+      );
+
+      return { conguaglio: aggiornato, saldoPregresso };
     },
 
     /**
