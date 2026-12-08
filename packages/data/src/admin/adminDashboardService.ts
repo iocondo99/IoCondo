@@ -5,6 +5,7 @@ import {
   calcolaPercentualeRiscossione,
   calcolaTotaleDaRiscuotere,
   ordinaTicketUrgenti,
+  selezionaProssimaAssemblea,
   type PrioritaTicket,
   type RataAdminDettaglio,
   type StatoTicket,
@@ -66,6 +67,14 @@ export interface AdminDashboardData {
 
 const arrotonda = (n: number) => Math.round(n * 100) / 100;
 
+function dataLocaleOggiIso(): string {
+  const adesso = new Date();
+  const anno = adesso.getFullYear();
+  const mese = String(adesso.getMonth() + 1).padStart(2, '0');
+  const giorno = String(adesso.getDate()).padStart(2, '0');
+  return `${anno}-${mese}-${giorno}`;
+}
+
 export function createAdminDashboardService(db: TypedSupabaseClient) {
   return {
     async caricaDatiDashboard(condominioId: string, dataOggi?: string): Promise<AdminDashboardData> {
@@ -92,7 +101,7 @@ export function createAdminDashboardService(db: TypedSupabaseClient) {
         };
       }
 
-      const oggi = dataOggi ?? new Date().toISOString().slice(0, 10);
+      const oggi = dataOggi ?? dataLocaleOggiIso();
 
       // 1. Carica info condominio, esercizi, ticket, assemblea e comunicazioni in parallelo
       const [
@@ -122,8 +131,9 @@ export function createAdminDashboardService(db: TypedSupabaseClient) {
           .select('id, data, tipo, stato, luogo, link_meet')
           .eq('condominio_id', condominioId)
           .in('stato', ['CONVOCATA', 'IN_CORSO'])
+          .gte('data', oggi)
           .order('data', { ascending: true })
-          .limit(1),
+          .limit(10),
         db
           .from('bacheca_post')
           .select('id, titolo, corpo, data_pubblicazione, is_pinned')
@@ -233,8 +243,8 @@ export function createAdminDashboardService(db: TypedSupabaseClient) {
       const riepilogoTicket = aggregaPrioritaTicket(tickets);
       const ticketUrgenti = ordinaTicketUrgenti(tickets, 5);
 
-      // Prossima assemblea
-      const assembleaGrezza = assemblee[0] ?? null;
+      // Prossima assemblea (>= oggi)
+      const assembleaGrezza = selezionaProssimaAssemblea(assemblee, oggi);
       const prossimaAssemblea: AdminProssimaAssemblea | null = assembleaGrezza
         ? {
             id: assembleaGrezza.id,

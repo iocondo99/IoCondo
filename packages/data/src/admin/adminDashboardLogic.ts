@@ -188,6 +188,35 @@ export function formattaStatoEsercizio(stato: string | null | undefined): string
   return stato.charAt(0).toUpperCase() + stato.slice(1).toLowerCase();
 }
 
+export interface AssembleaDashboardCandidata {
+  id: string;
+  data: string;
+  tipo: string;
+  stato: string;
+  luogo?: string | null;
+  link_meet?: string | null;
+}
+
+/**
+ * Seleziona la prossima assemblea convocata o in corso con data >= `oggiIso` (YYYY-MM-DD),
+ * escludendo le assemblee già passate rimaste eventualmente in stato CONVOCATA.
+ */
+export function selezionaProssimaAssemblea<T extends { data: string; stato: string }>(
+  assemblee: readonly T[],
+  oggiIso: string,
+): T | null {
+  const giornoOggi = oggiIso.slice(0, 10);
+  const candidate = assemblee
+    .filter(
+      (a) =>
+        (a.stato === 'CONVOCATA' || a.stato === 'IN_CORSO') &&
+        Boolean(a.data) &&
+        a.data.slice(0, 10) >= giornoOggi,
+    )
+    .sort((a, b) => a.data.localeCompare(b.data));
+  return candidate[0] ?? null;
+}
+
 /**
  * Formatta il tipo di assemblea: 'ORDINARIA' -> 'Ordinaria', 'STRAORDINARIA' -> 'Straordinaria'.
  */

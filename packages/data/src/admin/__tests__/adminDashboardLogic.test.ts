@@ -9,6 +9,7 @@ import {
   formattaStatoEsercizio,
   formattaTipoAssemblea,
   ordinaTicketUrgenti,
+  selezionaProssimaAssemblea,
   type RataAdminDettaglio,
   type TicketAdmin,
 } from '../adminDashboardLogic.ts';
@@ -140,5 +141,26 @@ test('formattaStatoEsercizio e formattaTipoAssemblea', () => {
   assert.equal(formattaTipoAssemblea('ORDINARIA'), 'Ordinaria');
   assert.equal(formattaTipoAssemblea('STRAORDINARIA'), 'Straordinaria');
   assert.equal(formattaTipoAssemblea(undefined), 'Assemblea');
+});
+
+test('selezionaProssimaAssemblea: esclude assemblee passate e sceglie la più vicina da oggi in poi', () => {
+  const soloPassata = [
+    { id: 'ass-passata', data: '2026-12-02', tipo: 'ORDINARIA', stato: 'CONVOCATA' },
+  ];
+  assert.equal(selezionaProssimaAssemblea(soloPassata, '2026-12-08'), null);
+
+  const miste = [
+    { id: 'ass-passata', data: '2026-12-02', tipo: 'ORDINARIA', stato: 'CONVOCATA' },
+    { id: 'ass-annullata', data: '2026-12-10', tipo: 'ORDINARIA', stato: 'ANNULLATA' },
+    { id: 'ass-conclusa', data: '2026-12-11', tipo: 'ORDINARIA', stato: 'CONCLUSA' },
+    { id: 'ass-futura-2', data: '2026-12-20', tipo: 'STRAORDINARIA', stato: 'CONVOCATA' },
+    { id: 'ass-futura-1', data: '2026-12-15', tipo: 'ORDINARIA', stato: 'CONVOCATA' },
+  ];
+  assert.equal(selezionaProssimaAssemblea(miste, '2026-12-08')?.id, 'ass-futura-1');
+
+  const odierna = [
+    { id: 'ass-oggi', data: '2026-12-08T18:00:00Z', tipo: 'ORDINARIA', stato: 'IN_CORSO' },
+  ];
+  assert.equal(selezionaProssimaAssemblea(odierna, '2026-12-08')?.id, 'ass-oggi');
 });
 

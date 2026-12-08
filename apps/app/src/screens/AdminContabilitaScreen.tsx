@@ -4726,6 +4726,8 @@ function AdminContabilitaContenuto() {
         <View style={styles.selettoreEsercizioInput}>
           <Select
             label="Anno contabile"
+            hideLabel
+            floating
             options={opzioniEsercizi}
             value={esercizioAttivo?.id ?? ''}
             onChange={(val) => {
@@ -4734,12 +4736,14 @@ function AdminContabilitaContenuto() {
             }}
           />
         </View>
-        <Button
-          variant="secondary"
-          icon="plus"
-          label="Nuovo esercizio"
-          onPress={apriModaleApriEsercizio}
-        />
+        <View style={styles.bottoneRigaEsercizio}>
+          <Button
+            variant="secondary"
+            icon="plus"
+            label="Nuovo esercizio"
+            onPress={apriModaleApriEsercizio}
+          />
+        </View>
       </View>
     </View>
   );
@@ -6950,15 +6954,19 @@ const styles = StyleSheet.create({
   selettoreEsercizioControlli: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    alignItems: 'flex-end',
+    alignItems: 'center',
     gap: space[2],
-    flex: 1,
-    minWidth: 260,
+    flexShrink: 0,
     justifyContent: 'flex-end',
   },
   selettoreEsercizioInput: {
-    minWidth: 180,
-    flex: 1,
+    minWidth: 200,
+    maxWidth: 280,
+    flexGrow: 1,
+    flexShrink: 1,
+  },
+  bottoneRigaEsercizio: {
+    flexShrink: 0,
   },
   barraStepper: {
     flexDirection: 'row',

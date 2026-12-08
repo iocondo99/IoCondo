@@ -1451,10 +1451,15 @@ export function analizzaMorositaCondominio(input: {
     // 1. Aggregazione per Soggetto
     let soggAgg = mappaSoggetti.get(soggettoKey);
     if (!soggAgg) {
+      const nomeFallback = pos.unitaInterno
+        ? `Unità senza titolare (Int. ${pos.unitaInterno})`
+        : soggettoKey.startsWith('UNITA:')
+          ? 'Unità senza titolare'
+          : `Soggetto (${soggettoKey})`;
       soggAgg = {
         utenteId: pos.utenteId,
         soggettoId: pos.soggettoId,
-        nomeSoggetto: pos.nomeSoggetto ?? `Soggetto (${soggettoKey})`,
+        nomeSoggetto: pos.nomeSoggetto ?? nomeFallback,
         unitaSet: new Set(),
         anniSet: new Set(),
         totaleDovutoCent: 0,

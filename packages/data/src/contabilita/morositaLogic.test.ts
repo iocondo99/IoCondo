@@ -723,4 +723,129 @@ describe('Integrazione metodi incassi e scadenziario in createContabilitaService
     assert.equal(typeof service.calcolaConguagliSenzaRedistribuzioneMorosi, 'function');
     assert.equal(typeof service.registraSubentroCompravendita, 'function');
   });
+
+  it('risolve nome_cognome del titolare via anagrafiche_unita/utenti, usa email se nome vuoto ed evita UUID grezzi per unità vacanti', async () => {
+    const datiTabelle: Record<string, Array<Record<string, unknown>>> = {
+      configurazioni_condominio: [{ condominio_id: 'cond-1', esigibilita_rate_preventivo: 'APPROVATO' }],
+      saldi_pregressi: [],
+      rate_dettaglio: [
+        // 1) Rata storica senza utente_id né soggetto_id -> risolta via anagrafiche_unita + utenti.nome_cognome
+        {
+          id: 'rd-1',
+          condominio_id: 'cond-1',
+          unita_id: 'unita-1',
+          utente_id: null,
+          soggetto_id: null,
+          importo_dovuto_centesimi: 20_000,
+          importo_dovuto: 200,
+          importo_pagato_centesimi: 0,
+          importo_pagato: 0,
+          data_esigibilita: '2026-01-15',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        // 2) Account senza nome_cognome -> fallback email (mai Soggetto (UTENTE:...))
+        {
+          id: 'rd-2',
+          condominio_id: 'cond-1',
+          unita_id: 'unita-2',
+          utente_id: 'user-solo-email',
+          soggetto_id: null,
+          importo_dovuto_centesimi: 15_000,
+          importo_dovuto: 150,
+          importo_pagato_centesimi: 0,
+          importo_pagato: 0,
+          data_esigibilita: '2026-01-15',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+        // 3) Unità senza alcun titolare assegnato -> dicitura leggibile con Palazzo e Interno
+        {
+          id: 'rd-3',
+          condominio_id: 'cond-1',
+          unita_id: 'unita-vacante',
+          utente_id: null,
+          soggetto_id: null,
+          importo_dovuto_centesimi: 10_000,
+          importo_dovuto: 100,
+          importo_pagato_centesimi: 0,
+          importo_pagato: 0,
+          data_esigibilita: '2026-01-15',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      soggetti_contabili: [],
+      anagrafiche_unita: [
+        {
+          unita_id: 'unita-1',
+          utente_id: 'user-titolare',
+          soggetto_id: null,
+          is_referente_bollettino: true,
+          tipo_possesso: 'PROPRIETARIO',
+          data_fine: null,
+        },
+      ],
+      utente_entita_ruolo: [],
+      unita_immobiliari: [
+        { id: 'unita-1', interno: '1', palazzo_id: 'pal-a' },
+        { id: 'unita-2', interno: '3', palazzo_id: 'pal-a' },
+        { id: 'unita-vacante', interno: '2', palazzo_id: 'pal-a' },
+      ],
+      palazzi: [{ id: 'pal-a', condominio_id: 'cond-1', nome_identificativo: 'Palazzina A' }],
+      utenti: [
+        { id: 'user-titolare', nome_cognome: 'Mario Rossi', email: 'mario@example.com' },
+        { id: 'user-solo-email', nome_cognome: '', email: 'utente.senza.nome@example.com' },
+      ],
+    };
+
+    const creaQuery = (tabella: string) => {
+      let righe = [...(datiTabelle[tabella] ?? [])];
+      const chain: Record<string, unknown> = {
+        select() {
+          return chain;
+        },
+        eq(col: string, val: unknown) {
+          righe = righe.filter((r) => col in r ? r[col] === val : true);
+          return chain;
+        },
+        in(col: string, vals: unknown[]) {
+          righe = righe.filter((r) => vals.includes(r[col]));
+          return chain;
+        },
+        maybeSingle() {
+          return Promise.resolve({ data: righe[0] ?? null, error: null });
+        },
+        then(
+          onFulfilled: (val: { data: Array<Record<string, unknown>>; error: null }) => unknown,
+          onRejected?: (err: unknown) => unknown,
+        ) {
+          return Promise.resolve({ data: righe, error: null }).then(onFulfilled, onRejected);
+        },
+      };
+      return chain;
+    };
+
+    const mockDb = {
+      from: (tabella: string) => creaQuery(tabella),
+    } as unknown as TypedSupabaseClient;
+
+    const service = createContabilitaService(mockDb);
+    const analisi = await service.analizzaMorositaCondominio({
+      condominioId: 'cond-1',
+      dataRiferimento: '2026-03-01',
+    });
+
+    const nomi = analisi.perSoggetto.map((s) => s.nomeSoggetto);
+    assert.ok(nomi.includes('Mario Rossi'), `Atteso 'Mario Rossi' tra ${JSON.stringify(nomi)}`);
+    assert.ok(
+      nomi.includes('utente.senza.nome@example.com'),
+      `Attesa email come fallback tra ${JSON.stringify(nomi)}`,
+    );
+    assert.ok(
+      nomi.includes('Unità senza titolare (Palazzina A · Int. 2)'),
+      `Attesa dicitura leggibile senza UUID tra ${JSON.stringify(nomi)}`,
+    );
+    assert.ok(
+      nomi.every((n) => !n.includes('Soggetto (UNITA:') && !n.includes('Soggetto (UTENTE:')),
+      `Nessun UUID tecnico ammesso nei nominativi: ${JSON.stringify(nomi)}`,
+    );
+  });
 });

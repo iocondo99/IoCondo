@@ -51,7 +51,7 @@ export function AdminDashboardScreen() {
 function AdminDashboardContenuto() {
   const router = useRouter();
   const { condominio } = useProfilo();
-  const { isDesktop, isMobile } = useBreakpoint();
+  const { isDesktop } = useBreakpoint();
 
   const [dati, setDati] = useState<AdminDashboardData | null>(null);
   const [caricamento, setCaricamento] = useState(true);
@@ -246,25 +246,10 @@ function AdminDashboardContenuto() {
           />
         </View>
 
-        {/* Colonna Destra */}
+        {/* Colonna Destra: Azioni rapide estesa su entrambe le righe della colonna sinistra */}
         <View style={[styles.colonnaDestra, !isDesktop && styles.colonnaImpilata]}>
-          {/* Stato riscossione dell'esercizio */}
-          <StatCard
-            icon="credit-card"
-            tile="teal"
-            title="Stato riscossione dell'esercizio"
-            value={`${kpi.percentualeRiscossione}%`}
-            description={`Da riscuotere ${formatEuro(kpi.totaleDaRiscuotere)}`}
-            action={{
-              label: 'Dettaglio',
-              onPress: () => router.push('/admin/contabilita' as Href),
-              accessibilityHint: 'Vai alla gestione contabile completa delle rate',
-            }}
-          />
-
-          {/* Blocco Azioni rapide */}
-          <Card title="Azioni rapide">
-            <View style={styles.listaAzioniRapide}>
+          <Card title="Azioni rapide" style={isDesktop ? styles.cardAzioniDesktop : undefined}>
+            <View style={[styles.listaAzioniRapide, isDesktop && styles.listaAzioniRapideDesktop]}>
               <AzioneRapidaCard
                 icon="message-circle"
                 tile="blue"
@@ -272,6 +257,7 @@ function AdminDashboardContenuto() {
                 descrizione="Pubblica una comunicazione o circolare in bacheca"
                 onPress={() => router.push('/admin/comunicazioni' as Href)}
                 accessibilityHint="Apri la sezione comunicazioni per creare un nuovo avviso"
+                espansa={isDesktop}
               />
 
               <AzioneRapidaCard
@@ -281,6 +267,7 @@ function AdminDashboardContenuto() {
                 descrizione="Inserisci un incasso di quota o registra una spesa"
                 onPress={() => router.push('/admin/contabilita' as Href)}
                 accessibilityHint="Apri la contabilità per inserire un movimento"
+                espansa={isDesktop}
               />
 
               <AzioneRapidaCard
@@ -290,6 +277,7 @@ function AdminDashboardContenuto() {
                 descrizione="Assegna un guasto o aggiorna lo stato dell'intervento"
                 onPress={() => router.push('/admin/manutenzione' as Href)}
                 accessibilityHint="Apri la manutenzione per gestire i ticket dei fornitori"
+                espansa={isDesktop}
               />
             </View>
           </Card>
@@ -307,6 +295,7 @@ interface AzioneRapidaCardProps {
   onPress: () => void;
   accessibilityHint: string;
   disabled?: boolean;
+  espansa?: boolean;
 }
 
 function AzioneRapidaCard({
@@ -317,6 +306,7 @@ function AzioneRapidaCard({
   onPress,
   accessibilityHint,
   disabled = false,
+  espansa = false,
 }: AzioneRapidaCardProps) {
   const palette = colors.tile[tile];
   const [focalizzato, setFocalizzato] = useState(false);
@@ -333,6 +323,7 @@ function AzioneRapidaCard({
       onBlur={() => setFocalizzato(false)}
       style={({ hovered, pressed }) => [
         styles.pulsanteAzioneRapida,
+        espansa && styles.pulsanteAzioneRapidaEspanso,
         hovered && styles.pulsanteAzioneRapidaHover,
         pressed && styles.pulsanteAzioneRapidaPressed,
         focalizzato && Platform.OS === 'web' && focusRing,
@@ -358,7 +349,7 @@ const styles = StyleSheet.create({
   },
   layoutColonne: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'stretch',
     gap: space[6],
     width: '100%',
   },
@@ -385,8 +376,14 @@ const styles = StyleSheet.create({
     width: '100%',
     gap: space[6],
   },
+  cardAzioniDesktop: {
+    flex: 1,
+  },
   listaAzioniRapide: {
     gap: space[3],
+  },
+  listaAzioniRapideDesktop: {
+    flex: 1,
   },
   pulsanteAzioneRapida: {
     flexDirection: 'row',
@@ -397,6 +394,9 @@ const styles = StyleSheet.create({
     borderRadius: radii.card,
     borderWidth: borderWidths.thin,
     borderColor: colors.border,
+  },
+  pulsanteAzioneRapidaEspanso: {
+    flex: 1,
   },
   pulsanteAzioneRapidaHover: {
     backgroundColor: colors.background,

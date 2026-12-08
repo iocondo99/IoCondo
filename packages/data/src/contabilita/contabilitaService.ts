@@ -4594,7 +4594,7 @@ export function createContabilitaService(
             .eq('condominio_id', input.condominioId),
         );
 
-        // Risoluzione nominativi anagrafici dei soggetti debitori (RC-G1, RC-G4)
+        // Risoluzione nominativi anagrafici dei soggetti debitori e fallback titolari unità (RC-G1, RC-G4)
         const mappaNomiSoggetti = new Map<string, string>();
         const soggettiRows = unwrap(
           await db
@@ -4605,6 +4605,104 @@ export function createContabilitaService(
         for (const s of soggettiRows ?? []) {
           if (s.id && s.nome_denominazione) mappaNomiSoggetti.set(`SOGG:${s.id}`, s.nome_denominazione);
           if (s.utente_id && s.nome_denominazione) mappaNomiSoggetti.set(`UTENTE:${s.utente_id}`, s.nome_denominazione);
+        }
+
+        const unitaIdsSet = new Set<string>();
+        for (const sp of saldiRows) {
+          if (sp.unita_id) unitaIdsSet.add(sp.unita_id);
+        }
+        for (const rd of rateRows) {
+          if (rd.unita_id) unitaIdsSet.add(rd.unita_id);
+        }
+        const unitaIds = Array.from(unitaIdsSet);
+
+        const mappaTitolarePerUnita = new Map<
+          string,
+          { utenteId: string | null; soggettoId: string | null }
+        >();
+        const mappaInternoUnita = new Map<string, string>();
+        const mappaEtichettaUnita = new Map<string, string>();
+
+        if (unitaIds.length > 0) {
+          const [anagRes, ruoliUnitaRes, unitaRes, palazziRes] = await Promise.all([
+            db
+              .from('anagrafiche_unita')
+              .select('unita_id, utente_id, soggetto_id, is_referente_bollettino, tipo_possesso, data_fine')
+              .in('unita_id', unitaIds),
+            db
+              .from('utente_entita_ruolo')
+              .select('unita_id, utente_id')
+              .eq('condominio_id', input.condominioId)
+              .in('unita_id', unitaIds),
+            db.from('unita_immobiliari').select('id, interno, palazzo_id').in('id', unitaIds),
+            db.from('palazzi').select('id, nome_identificativo').eq('condominio_id', input.condominioId),
+          ]);
+
+          const mappaPalazzi = new Map<string, string>();
+          for (const p of palazziRes.data ?? []) {
+            if (p.id && p.nome_identificativo) mappaPalazzi.set(p.id, p.nome_identificativo);
+          }
+          for (const u of unitaRes.data ?? []) {
+            if (!u.id) continue;
+            const interno = u.interno?.trim() ?? '';
+            if (interno) mappaInternoUnita.set(u.id, interno);
+            const pal = u.palazzo_id ? mappaPalazzi.get(u.palazzo_id) : null;
+            const label =
+              pal && interno ? `${pal} · Int. ${interno}` : interno ? `Int. ${interno}` : null;
+            if (label) mappaEtichettaUnita.set(u.id, label);
+          }
+
+          type AnagMini = {
+            unita_id: string;
+            utente_id: string | null;
+            soggetto_id: string | null;
+            is_referente_bollettino: boolean | null;
+            tipo_possesso: string | null;
+            data_fine: string | null;
+          };
+          const anagPerUnita = new Map<string, AnagMini[]>();
+          for (const a of (anagRes.data ?? []) as AnagMini[]) {
+            if (!a.unita_id) continue;
+            const lista = anagPerUnita.get(a.unita_id) ?? [];
+            lista.push(a);
+            anagPerUnita.set(a.unita_id, lista);
+          }
+          const ruoliPerUnita = new Map<string, string>();
+          for (const r of ruoliUnitaRes.data ?? []) {
+            if (r.unita_id && r.utente_id && !ruoliPerUnita.has(r.unita_id)) {
+              ruoliPerUnita.set(r.unita_id, r.utente_id);
+            }
+          }
+
+          for (const uid of unitaIds) {
+            const listaAnag = anagPerUnita.get(uid) ?? [];
+            const attive = listaAnag.filter((a) => !a.data_fine && (a.utente_id || a.soggetto_id));
+            const sceltaAttiva =
+              attive.find((a) => a.is_referente_bollettino) ??
+              attive.find((a) => a.tipo_possesso === 'PROPRIETARIO') ??
+              attive[0];
+            if (sceltaAttiva) {
+              mappaTitolarePerUnita.set(uid, {
+                utenteId: sceltaAttiva.utente_id ?? null,
+                soggettoId: sceltaAttiva.soggetto_id ?? null,
+              });
+              continue;
+            }
+            const daRuolo = ruoliPerUnita.get(uid);
+            if (daRuolo) {
+              mappaTitolarePerUnita.set(uid, { utenteId: daRuolo, soggettoId: null });
+              continue;
+            }
+            const storica = [...listaAnag]
+              .reverse()
+              .find((a) => Boolean(a.utente_id || a.soggetto_id));
+            if (storica) {
+              mappaTitolarePerUnita.set(uid, {
+                utenteId: storica.utente_id ?? null,
+                soggettoId: storica.soggetto_id ?? null,
+              });
+            }
+          }
         }
 
         const utenteIdsMancanti = new Set<string>();
@@ -4620,24 +4718,56 @@ export function createContabilitaService(
             utenteIdsMancanti.add(rd.obbligato_in_solido_utente_id);
           }
         }
+        for (const titolare of mappaTitolarePerUnita.values()) {
+          if (titolare.utenteId && !mappaNomiSoggetti.has(`UTENTE:${titolare.utenteId}`)) {
+            utenteIdsMancanti.add(titolare.utenteId);
+          }
+        }
 
         if (utenteIdsMancanti.size > 0) {
           const { data: utentiRows } = await db
             .from('utenti')
-            .select('id, nome_cognome')
+            .select('id, nome_cognome, email')
             .in('id', Array.from(utenteIdsMancanti));
           for (const u of utentiRows ?? []) {
-            if (u.id && u.nome_cognome) mappaNomiSoggetti.set(`UTENTE:${u.id}`, u.nome_cognome.trim());
+            const labelUtente = u.nome_cognome?.trim() || u.email?.trim() || null;
+            if (u.id && labelUtente) mappaNomiSoggetti.set(`UTENTE:${u.id}`, labelUtente);
           }
         }
+
+        const risolviPosizioneTitolare = (
+          unitaId: string,
+          rawUtenteId: string | null | undefined,
+          rawSoggettoId: string | null | undefined,
+        ): {
+          utenteId: string | null;
+          soggettoId: string | null;
+          nomeSoggetto: string;
+          unitaInterno: string | null;
+        } => {
+          const fallbackUnita = mappaTitolarePerUnita.get(unitaId);
+          const soggettoIdEff = rawSoggettoId ?? fallbackUnita?.soggettoId ?? null;
+          const utenteIdEff = rawUtenteId ?? fallbackUnita?.utenteId ?? null;
+          const nomeDaAnagrafica =
+            (soggettoIdEff ? mappaNomiSoggetti.get(`SOGG:${soggettoIdEff}`) : null) ??
+            (utenteIdEff ? mappaNomiSoggetti.get(`UTENTE:${utenteIdEff}`) : null) ??
+            null;
+          const etichettaUnita = mappaEtichettaUnita.get(unitaId);
+          const nomeSoggetto =
+            nomeDaAnagrafica ??
+            (etichettaUnita ? `Unità senza titolare (${etichettaUnita})` : 'Unità senza titolare');
+          return {
+            utenteId: utenteIdEff,
+            soggettoId: soggettoIdEff,
+            nomeSoggetto,
+            unitaInterno: mappaInternoUnita.get(unitaId) ?? null,
+          };
+        };
 
         const annoFallback = Number((input.dataRiferimento ?? dataOggiIso()).slice(0, 4));
 
         for (const sp of saldiRows) {
-          const nomeSoggetto =
-            (sp.soggetto_id ? mappaNomiSoggetti.get(`SOGG:${sp.soggetto_id}`) : null) ??
-            (sp.utente_id ? mappaNomiSoggetti.get(`UTENTE:${sp.utente_id}`) : null) ??
-            null;
+          const titolare = risolviPosizioneTitolare(sp.unita_id, sp.utente_id, sp.soggetto_id);
           const nomeObbligato = sp.obbligato_in_solido_utente_id
             ? mappaNomiSoggetti.get(`UTENTE:${sp.obbligato_in_solido_utente_id}`) ?? null
             : null;
@@ -4645,12 +4775,13 @@ export function createContabilitaService(
             id: sp.id,
             tipoCredito: 'SALDO_PREGRESSO',
             unitaId: sp.unita_id,
+            unitaInterno: titolare.unitaInterno,
             esercizioId: sp.esercizio_id,
             annoCompetenza: sp.anno_competenza ?? annoFallback,
             gestioneId: sp.gestione_id ?? null,
-            utenteId: sp.utente_id,
-            soggettoId: sp.soggetto_id ?? null,
-            nomeSoggetto,
+            utenteId: titolare.utenteId,
+            soggettoId: titolare.soggettoId,
+            nomeSoggetto: titolare.nomeSoggetto,
             obbligatoInSolidoUtenteId: sp.obbligato_in_solido_utente_id ?? null,
             nomeObbligatoInSolido: nomeObbligato,
             importoDovutoCent: sp.importo_centesimi ?? Math.round(sp.importo * 100),
@@ -4661,10 +4792,7 @@ export function createContabilitaService(
         }
 
         for (const rd of rateRows) {
-          const nomeSoggetto =
-            (rd.soggetto_id ? mappaNomiSoggetti.get(`SOGG:${rd.soggetto_id}`) : null) ??
-            (rd.utente_id ? mappaNomiSoggetti.get(`UTENTE:${rd.utente_id}`) : null) ??
-            null;
+          const titolare = risolviPosizioneTitolare(rd.unita_id, rd.utente_id, rd.soggetto_id);
           const nomeObbligato = rd.obbligato_in_solido_utente_id
             ? mappaNomiSoggetti.get(`UTENTE:${rd.obbligato_in_solido_utente_id}`) ?? null
             : null;
@@ -4672,13 +4800,14 @@ export function createContabilitaService(
             id: rd.id,
             tipoCredito: 'RATA',
             unitaId: rd.unita_id,
+            unitaInterno: titolare.unitaInterno,
             esercizioId: input.esercizioId ?? 'esercizio-default',
             annoCompetenza: rd.data_esigibilita
               ? Number(rd.data_esigibilita.slice(0, 4))
               : annoFallback,
-            utenteId: rd.utente_id,
-            soggettoId: rd.soggetto_id ?? null,
-            nomeSoggetto,
+            utenteId: titolare.utenteId,
+            soggettoId: titolare.soggettoId,
+            nomeSoggetto: titolare.nomeSoggetto,
             obbligatoInSolidoUtenteId: rd.obbligato_in_solido_utente_id ?? null,
             nomeObbligatoInSolido: nomeObbligato,
             importoDovutoCent:
