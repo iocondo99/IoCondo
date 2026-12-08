@@ -1028,6 +1028,172 @@ export function ripartisciEquamente(
   return risultato;
 }
 
+export interface EsitoRipartizioneMillesimale {
+  quote: Record<string, number>;
+  sommaRiferimento: number;
+  unitaConQuota: string[];
+  unitaMancanti: string[];
+  valido: boolean;
+  errore?: string;
+}
+
+/**
+ * Ricalcola proporzionalmente le quote delle unità partecipanti prendendo come peso
+ * i millesimi già presenti in una tabella di riferimento e riproporzionandoli
+ * esattamente sul `totalePrevisto` (es. 1000,000 ‰) con metodo del resto maggiore (Hamilton).
+ */
+export function ripartisciSuBaseMillesimale(
+  unitaIds: string[],
+  quoteRiferimento: ReadonlyArray<{ unitaId: string; valoreMillesimale: number }>,
+  totalePrevisto: number = 1000
+): EsitoRipartizioneMillesimale {
+  const unitaUnivoche: string[] = [];
+  const viste = new Set<string>();
+  for (const id of unitaIds) {
+    if (id && !viste.has(id)) {
+      viste.add(id);
+      unitaUnivoche.push(id);
+    }
+  }
+
+  if (unitaUnivoche.length === 0 || !Number.isFinite(totalePrevisto) || totalePrevisto <= 0) {
+    return {
+      quote: {},
+      sommaRiferimento: 0,
+      unitaConQuota: [],
+      unitaMancanti: [],
+      valido: false,
+      errore: "Seleziona almeno un'unità partecipante e un totale millesimi valido.",
+    };
+  }
+
+  const mappaRif = new Map<string, number>();
+  for (const q of quoteRiferimento) {
+    if (!q.unitaId || !Number.isFinite(q.valoreMillesimale) || q.valoreMillesimale <= 0) continue;
+    mappaRif.set(q.unitaId, (mappaRif.get(q.unitaId) ?? 0) + q.valoreMillesimale);
+  }
+
+  const unitaConQuota: string[] = [];
+  const unitaMancanti: string[] = [];
+  let sommaRiferimentoRaw = 0;
+
+  for (const id of unitaUnivoche) {
+    const val = mappaRif.get(id) ?? 0;
+    if (val > 0) {
+      unitaConQuota.push(id);
+      sommaRiferimentoRaw += val;
+    } else {
+      unitaMancanti.push(id);
+    }
+  }
+
+  if (unitaConQuota.length === 0 || sommaRiferimentoRaw <= 0) {
+    return {
+      quote: {},
+      sommaRiferimento: 0,
+      unitaConQuota: [],
+      unitaMancanti: unitaUnivoche,
+      valido: false,
+      errore:
+        'Nessuna delle unità partecipanti ha una quota positiva nella tabella di riferimento selezionata.',
+    };
+  }
+
+  const targetMillesimiInt = Math.round(arrotonda3(totalePrevisto) * 1000);
+  const voci = unitaConQuota.map((id, indice) => {
+    const peso = mappaRif.get(id) ?? 0;
+    const esatto = (peso / sommaRiferimentoRaw) * targetMillesimiInt;
+    const base = Math.floor(esatto);
+    return {
+      id,
+      indice,
+      peso,
+      base,
+      restoFraz: esatto - base,
+    };
+  });
+
+  const sommaBase = voci.reduce((acc, v) => acc + v.base, 0);
+  const daDistribuire = Math.max(0, targetMillesimiInt - sommaBase);
+
+  const perResto = [...voci].sort((a, b) => {
+    if (Math.abs(b.restoFraz - a.restoFraz) > 1e-12) {
+      return b.restoFraz - a.restoFraz;
+    }
+    if (b.peso !== a.peso) {
+      return b.peso - a.peso;
+    }
+    return a.indice - b.indice;
+  });
+
+  for (let i = 0; i < daDistribuire && i < perResto.length; i++) {
+    const item = perResto[i];
+    if (item) {
+      item.base += 1;
+    }
+  }
+
+  const quote: Record<string, number> = {};
+  for (const v of voci) {
+    quote[v.id] = arrotonda3(v.base / 1000);
+  }
+  for (const id of unitaMancanti) {
+    quote[id] = 0;
+  }
+
+  return {
+    quote,
+    sommaRiferimento: arrotonda3(sommaRiferimentoRaw),
+    unitaConQuota,
+    unitaMancanti,
+    valido: true,
+  };
+}
+
+/**
+ * Sceglie automaticamente la tabella di riferimento più adatta per il ricalcolo proporzionale:
+ * privilegia la tabella che copre più unità partecipanti, poi il palazzo preferito o la tabella generale.
+ */
+export function selezionaTabellaRiferimentoPredefinita(
+  tabelle: ReadonlyArray<Pick<TabellaMillesimaleDettaglioView, 'id' | 'palazzoId' | 'scalaColonnaId' | 'quote'>>,
+  unitaPartecipantiIds: readonly string[],
+  palazzoIdPreferito?: string | null
+): string {
+  if (tabelle.length === 0) return '';
+
+  const setPartecipanti = new Set(unitaPartecipantiIds);
+  let bestId = tabelle[0]?.id ?? '';
+  let bestCopertura = -1;
+  let bestPriorita = -1;
+
+  for (const t of tabelle) {
+    let copertura = 0;
+    for (const q of t.quote) {
+      if (setPartecipanti.has(q.unitaId) && q.valoreMillesimale > 0) {
+        copertura++;
+      }
+    }
+
+    let priorita = 0;
+    if (palazzoIdPreferito && t.palazzoId === palazzoIdPreferito && !t.scalaColonnaId) {
+      priorita = 2;
+    } else if (!t.palazzoId && !t.scalaColonnaId) {
+      priorita = 1;
+    }
+
+    if (
+      copertura > bestCopertura ||
+      (copertura === bestCopertura && priorita > bestPriorita)
+    ) {
+      bestId = t.id;
+      bestCopertura = copertura;
+      bestPriorita = priorita;
+    }
+  }
+
+  return bestId;
+}
+
 /**
  * Formatta un valore numerico millesimale per l'input testuale (es. 125.5 -> "125,500").
  */

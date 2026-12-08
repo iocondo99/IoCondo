@@ -2760,11 +2760,7 @@ function AdminContabilitaContenuto() {
               empty={{
                 title: 'Nessun movimento registrato',
                 description:
-                  'Non ci sono scritture contabili per i filtri selezionati. Usa il pulsante "Nuova spesa" per registrare un movimento.',
-                action: {
-                  label: 'Nuova spesa',
-                  onPress: apriModaleRegistraSpesa,
-                },
+                  'Non ci sono scritture contabili per i filtri selezionati. Usa il pulsante "Nuova spesa" in alto per registrare un movimento.',
               }}
             />
           </Card>
@@ -2798,10 +2794,6 @@ function AdminContabilitaContenuto() {
                   title: 'Nessun preventivo presente',
                   description:
                     'Redigi il preventivo annuale per ripartire le quote tra le unità e pianificare le rate.',
-                  action: {
-                    label: 'Nuovo preventivo',
-                    onPress: apriModaleNuovoPreventivo,
-                  },
                 }}
               />
             </Card>
@@ -2828,10 +2820,6 @@ function AdminContabilitaContenuto() {
                   title: 'Nessuna rata emessa',
                   description:
                     'Genera il piano rateale a partire dal preventivo approvato o in acconto provvisorio.',
-                  action: {
-                    label: 'Emetti rate',
-                    onPress: apriModaleEmettiRate,
-                  },
                 }}
               />
             </Card>
@@ -2899,10 +2887,6 @@ function AdminContabilitaContenuto() {
                 title: 'Nessun bollettino disponibile',
                 description:
                   'I bollettini vengono generati automaticamente con l’emissione del piano rate oppure registrati tramite incasso manuale.',
-                action: {
-                  label: 'Registra incasso manuale',
-                  onPress: () => apriModaleRegistraIncasso(),
-                },
               }}
             />
           </Card>

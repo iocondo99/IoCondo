@@ -14,7 +14,9 @@ import {
   parseCSVMatrice,
   parseValoreMillesimale,
   ripartisciEquamente,
+  ripartisciSuBaseMillesimale,
   selezionaResidenteAttivo,
+  selezionaTabellaRiferimentoPredefinita,
   validaImportMillesimiCSV,
   validaTabellaMillesimale,
   type AnagraficaUnitaRaw,
@@ -503,5 +505,136 @@ test('calcolaQuadraturaManuale e ripartisciEquamente: precisione millesimale 0.0
   assert.equal(ripartite['u3'], 333.334);
   assert.equal(arrotonda3(ripartite['u1']! + ripartite['u2']! + ripartite['u3']!), 1000);
   assert.equal(formattaMillesimiInput(125.5), '125,500');
+});
+
+test('ripartisciSuBaseMillesimale: ricalcola in 1000 ‰ con quadratura esatta (Hamilton)', () => {
+  const quoteRif = [
+    { unitaId: 'u1', valoreMillesimale: 120 },
+    { unitaId: 'u2', valoreMillesimale: 80 },
+    { unitaId: 'u3', valoreMillesimale: 50 },
+    { unitaId: 'u4', valoreMillesimale: 750 },
+  ];
+
+  // Caso esatto su 3 appartamenti (120 + 80 + 50 = 250 -> 480, 320, 200)
+  const esatto = ripartisciSuBaseMillesimale(['u1', 'u2', 'u3'], quoteRif, 1000);
+  assert.equal(esatto.valido, true);
+  assert.equal(esatto.sommaRiferimento, 250);
+  assert.deepEqual(esatto.unitaConQuota, ['u1', 'u2', 'u3']);
+  assert.deepEqual(esatto.unitaMancanti, []);
+  assert.equal(esatto.quote['u1'], 480);
+  assert.equal(esatto.quote['u2'], 320);
+  assert.equal(esatto.quote['u3'], 200);
+  assert.equal(esatto.quote['u4'], undefined);
+
+  // Caso frazionario periodico: 40, 30, 20 (somma 90 -> 444.444..., 333.333..., 222.222...)
+  const periodico = ripartisciSuBaseMillesimale(
+    ['u1', 'u2', 'u3'],
+    [
+      { unitaId: 'u1', valoreMillesimale: 40 },
+      { unitaId: 'u2', valoreMillesimale: 30 },
+      { unitaId: 'u3', valoreMillesimale: 20 },
+    ],
+    1000
+  );
+  assert.equal(periodico.valido, true);
+  assert.equal(periodico.quote['u1'], 444.445);
+  assert.equal(periodico.quote['u2'], 333.333);
+  assert.equal(periodico.quote['u3'], 222.222);
+  assert.equal(
+    arrotonda3(periodico.quote['u1']! + periodico.quote['u2']! + periodico.quote['u3']!),
+    1000
+  );
+
+  // Caso pesi uguali 100, 100, 100 -> 333.334, 333.333, 333.333
+  const uguali = ripartisciSuBaseMillesimale(
+    ['u1', 'u2', 'u3'],
+    [
+      { unitaId: 'u1', valoreMillesimale: 100 },
+      { unitaId: 'u2', valoreMillesimale: 100 },
+      { unitaId: 'u3', valoreMillesimale: 100 },
+    ],
+    1000
+  );
+  assert.equal(uguali.valido, true);
+  assert.equal(uguali.quote['u1'], 333.334);
+  assert.equal(uguali.quote['u2'], 333.333);
+  assert.equal(uguali.quote['u3'], 333.333);
+  assert.equal(arrotonda3(uguali.quote['u1']! + uguali.quote['u2']! + uguali.quote['u3']!), 1000);
+
+  // Totale personalizzato (500)
+  const customTot = ripartisciSuBaseMillesimale(['u1', 'u2', 'u3'], quoteRif, 500);
+  assert.equal(customTot.valido, true);
+  assert.equal(customTot.quote['u1'], 240);
+  assert.equal(customTot.quote['u2'], 160);
+  assert.equal(customTot.quote['u3'], 100);
+
+  // Copertura parziale: u5 mancante e u6 con valore 0 -> impostate a 0, le altre quadrano a 1000
+  const parziale = ripartisciSuBaseMillesimale(
+    ['u1', 'u2', 'u5', 'u6'],
+    [
+      ...quoteRif,
+      { unitaId: 'u6', valoreMillesimale: 0 },
+    ],
+    1000
+  );
+  assert.equal(parziale.valido, true);
+  assert.deepEqual(parziale.unitaConQuota, ['u1', 'u2']);
+  assert.deepEqual(parziale.unitaMancanti, ['u5', 'u6']);
+  assert.equal(parziale.quote['u1'], 600);
+  assert.equal(parziale.quote['u2'], 400);
+  assert.equal(parziale.quote['u5'], 0);
+  assert.equal(parziale.quote['u6'], 0);
+
+  // Copertura nulla -> valido: false
+  const nulla = ripartisciSuBaseMillesimale(['u5', 'u6'], quoteRif, 1000);
+  assert.equal(nulla.valido, false);
+  assert.deepEqual(nulla.quote, {});
+  assert.ok(nulla.errore && nulla.errore.length > 0);
+});
+
+test('selezionaTabellaRiferimentoPredefinita: sceglie la migliore per copertura e ambito', () => {
+  const mkQuota = (unitaId: string, valoreMillesimale: number) => ({
+    unitaId,
+    interno: unitaId,
+    palazzoNome: 'Palazzo A',
+    scalaNome: null,
+    tipologiaDescrizione: 'Appartamento',
+    valoreMillesimale,
+    percentuale: 0,
+  });
+
+  const tabelle = [
+    {
+      id: 't-scala',
+      palazzoId: 'p1',
+      scalaColonnaId: 'sc1',
+      quote: [mkQuota('u1', 500), mkQuota('u2', 500)],
+    },
+    {
+      id: 't-gen',
+      palazzoId: null,
+      scalaColonnaId: null,
+      quote: [mkQuota('u1', 300), mkQuota('u2', 300), mkQuota('u3', 400)],
+    },
+    {
+      id: 't-palazzo',
+      palazzoId: 'p1',
+      scalaColonnaId: null,
+      quote: [mkQuota('u1', 300), mkQuota('u2', 300), mkQuota('u3', 400)],
+    },
+  ];
+
+  // A parità di copertura preferisce il palazzo preferito rispetto alla generale
+  assert.equal(
+    selezionaTabellaRiferimentoPredefinita(tabelle, ['u1', 'u2', 'u3'], 'p1'),
+    't-palazzo'
+  );
+  // Senza palazzo preferito preferisce la generale condominio
+  assert.equal(
+    selezionaTabellaRiferimentoPredefinita(tabelle, ['u1', 'u2', 'u3'], null),
+    't-gen'
+  );
+  // Lista vuota
+  assert.equal(selezionaTabellaRiferimentoPredefinita([], ['u1']), '');
 });
 

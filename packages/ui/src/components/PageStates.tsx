@@ -36,7 +36,7 @@ function StateBlock({ icon, title, description, action, tone, role }: StateBlock
       </Text>
       <Text style={[descriptionStyle, styles.description]}>{description}</Text>
       {action ? (
-        // Button usa alignSelf: 'flex-start': centrando questo contenitore (senza stretch) resta esattamente al centro.
+        // flexDirection: 'row' + justifyContent: 'center' centra Button orizzontalmente anche con alignSelf: 'flex-start' (che in row agisce sull'asse verticale).
         <View style={styles.azione}>
           <Button label={action.label} icon={action.icon} onPress={action.onPress} />
         </View>
@@ -142,5 +142,10 @@ const styles = StyleSheet.create({
   },
   title: { color: colors.brand.navy, textAlign: 'center' },
   description: { color: colors.text.secondary, textAlign: 'center' },
-  azione: { alignSelf: 'center', maxWidth: '100%' },
+  azione: {
+    width: '100%',
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
 });

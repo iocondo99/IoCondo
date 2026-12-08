@@ -9,6 +9,8 @@ import {
   generaTemplateCSVMillesimi,
   parseValoreMillesimale,
   ripartisciEquamente,
+  ripartisciSuBaseMillesimale,
+  selezionaTabellaRiferimentoPredefinita,
   validaImportMillesimiCSV,
   validaTabellaMillesimale,
   type AmbitoTabellaMillesimale,
@@ -26,6 +28,8 @@ import {
   FileUpload,
   Input,
   LoadingState,
+  Modal,
+  ModalActions,
   NonAutorizzato,
   PageHeader,
   SearchBar,
@@ -137,6 +141,10 @@ function AdminEditorTabellaMillesimaleContenuto({ tabellaId }: { tabellaId?: str
   const [pannelloCSVAperto, setPannelloCSVAperto] = useState(false);
   const [testoCSV, setTestoCSV] = useState('');
   const [csvFiles, setCsvFiles] = useState<FileUploadItem[]>([]);
+
+  // Stato modale "Ripartisci su base millesimale"
+  const [modaleBaseMillesimaleAperto, setModaleBaseMillesimaleAperto] = useState(false);
+  const [tabellaRiferimentoId, setTabellaRiferimentoId] = useState('');
 
   const caricaDati = useCallback(async () => {
     if (!condominio?.id) return;
@@ -326,6 +334,77 @@ function AdminEditorTabellaMillesimaleContenuto({ tabellaId }: { tabellaId?: str
       return next;
     });
     setErroreForm(null);
+  };
+
+  const tabelleRiferimentoDisponibili = useMemo(() => {
+    if (!dati) return [];
+    return dati.tabelle.filter(
+      (t) => t.id !== tabellaId && t.quote.some((q) => q.valoreMillesimale > 0)
+    );
+  }, [dati, tabellaId]);
+
+  const opzioniTabelleRiferimento: SelectOption[] = useMemo(() => {
+    const partecipantiSet = new Set(unitaPartecipanti.map((u) => u.id));
+    return tabelleRiferimentoDisponibili.map((t) => {
+      const coperte = t.quote.filter(
+        (q) => partecipantiSet.has(q.unitaId) && q.valoreMillesimale > 0
+      ).length;
+      return {
+        value: t.id,
+        label: `${t.nome} (${coperte}/${unitaPartecipanti.length} unità · ${t.totaleEffettivo.toFixed(3)} ‰)`,
+      };
+    });
+  }, [tabelleRiferimentoDisponibili, unitaPartecipanti]);
+
+  const tabellaRiferimentoSelezionata = useMemo(() => {
+    return tabelleRiferimentoDisponibili.find((t) => t.id === tabellaRiferimentoId) ?? null;
+  }, [tabelleRiferimentoDisponibili, tabellaRiferimentoId]);
+
+  const anteprimaRipartizioneMillesimale = useMemo(() => {
+    if (!modaleBaseMillesimaleAperto || !tabellaRiferimentoSelezionata) return null;
+    return ripartisciSuBaseMillesimale(
+      unitaPartecipanti.map((u) => u.id),
+      tabellaRiferimentoSelezionata.quote,
+      totalePrevistoNum
+    );
+  }, [modaleBaseMillesimaleAperto, tabellaRiferimentoSelezionata, unitaPartecipanti, totalePrevistoNum]);
+
+  const apriModaleBaseMillesimale = () => {
+    const selezioneValida = tabelleRiferimentoDisponibili.some(
+      (t) => t.id === tabellaRiferimentoId
+    );
+    if (!selezioneValida) {
+      const predefinita = selezionaTabellaRiferimentoPredefinita(
+        tabelleRiferimentoDisponibili,
+        unitaPartecipanti.map((u) => u.id),
+        ambito === 'PALAZZO' || ambito === 'SCALA' ? palazzoId : null
+      );
+      setTabellaRiferimentoId(predefinita);
+    }
+    setModaleBaseMillesimaleAperto(true);
+  };
+
+  const applicaRipartizioneSuBaseMillesimale = () => {
+    if (!anteprimaRipartizioneMillesimale?.valido || !tabellaRiferimentoSelezionata) return;
+
+    setQuoteInput((prev) => {
+      const next = { ...prev };
+      for (const [id, val] of Object.entries(anteprimaRipartizioneMillesimale.quote)) {
+        next[id] = formattaMillesimiInput(val);
+      }
+      return next;
+    });
+    setErroreForm(null);
+    setModaleBaseMillesimaleAperto(false);
+
+    const mancanti = anteprimaRipartizioneMillesimale.unitaMancanti.length;
+    toast.show({
+      message:
+        mancanti > 0
+          ? `Quote ricalcolate dalla tabella "${tabellaRiferimentoSelezionata.nome}" (${mancanti} unità assenti impostate a 0,000 ‰).`
+          : `Quote ricalcolate in ${totalePrevistoNum.toFixed(3)} ‰ dalla tabella "${tabellaRiferimentoSelezionata.nome}".`,
+      tone: 'success',
+    });
   };
 
   const esitoValidazioneCSV = useMemo(() => {
@@ -615,6 +694,14 @@ function AdminEditorTabellaMillesimaleContenuto({ tabellaId }: { tabellaId?: str
               onPress={applicaRipartizioneEqua}
               disabled={unitaPartecipanti.length === 0 || totalePrevistoNum <= 0 || salvataggioInCorso}
               accessibilityHint="Distribuisce il totale millesimi previsto in parti uguali tra le unità partecipanti"
+            />
+            <Button
+              variant="secondary"
+              icon="badge-percent"
+              label="Ripartisci su base millesimale"
+              onPress={apriModaleBaseMillesimale}
+              disabled={unitaPartecipanti.length === 0 || totalePrevistoNum <= 0 || salvataggioInCorso}
+              accessibilityHint="Ricalcola le quote delle unità partecipanti in proporzione a una tabella millesimale già esistente"
             />
             <Button
               variant="secondary"
@@ -1029,6 +1116,181 @@ function AdminEditorTabellaMillesimaleContenuto({ tabellaId }: { tabellaId?: str
           </View>
         )}
       </Card>
+
+      <Modal
+        visible={modaleBaseMillesimaleAperto}
+        onClose={() => setModaleBaseMillesimaleAperto(false)}
+        title="Ripartisci su base millesimale"
+        description="Scegli una tabella millesimale già esistente come riferimento: le quote delle unità partecipanti verranno riproporzionate sul totale previsto."
+        actions={
+          tabelleRiferimentoDisponibili.length > 0 ? (
+            <ModalActions>
+              <Button
+                variant="secondary"
+                label="Annulla"
+                onPress={() => setModaleBaseMillesimaleAperto(false)}
+              />
+              <Button
+                variant="primary"
+                icon="check"
+                label="Applica ricalcolo"
+                onPress={applicaRipartizioneSuBaseMillesimale}
+                disabled={!anteprimaRipartizioneMillesimale?.valido}
+              />
+            </ModalActions>
+          ) : (
+            <ModalActions>
+              <Button
+                variant="secondary"
+                label="Chiudi"
+                onPress={() => setModaleBaseMillesimaleAperto(false)}
+              />
+            </ModalActions>
+          )
+        }
+      >
+        <View style={styles.formModale}>
+          {tabelleRiferimentoDisponibili.length === 0 ? (
+            <Alert
+              tone="info"
+              message="Non sono ancora presenti altre tabelle millesimali con quote salvate da usare come riferimento. Crea e salva prima la tabella generale del condominio o del palazzo."
+            />
+          ) : (
+            <>
+              <Select
+                label="Tabella millesimale di riferimento *"
+                options={opzioniTabelleRiferimento}
+                value={tabellaRiferimentoId}
+                onChange={setTabellaRiferimentoId}
+              />
+
+              {anteprimaRipartizioneMillesimale ? (
+                !anteprimaRipartizioneMillesimale.valido ? (
+                  <Alert
+                    tone="error"
+                    message={
+                      anteprimaRipartizioneMillesimale.errore ??
+                      'Impossibile calcolare la ripartizione.'
+                    }
+                  />
+                ) : (
+                  <>
+                    <View style={styles.boxAnteprimaMillesimale}>
+                      <View style={styles.rigaAnteprimaStat}>
+                        <Text
+                          style={[
+                            textStyle('secondary', breakpoint),
+                            styles.testoSecondario,
+                            styles.anteprimaStatLabel,
+                          ]}
+                        >
+                          Unità coperte
+                        </Text>
+                        <Text
+                          style={[
+                            textStyle('body', breakpoint),
+                            tabularNumbers,
+                            styles.testoForte,
+                            styles.anteprimaStatValore,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {anteprimaRipartizioneMillesimale.unitaConQuota.length} / {unitaPartecipanti.length}
+                        </Text>
+                      </View>
+                      <View style={styles.rigaAnteprimaStat}>
+                        <Text
+                          style={[
+                            textStyle('secondary', breakpoint),
+                            styles.testoSecondario,
+                            styles.anteprimaStatLabel,
+                          ]}
+                        >
+                          Somma nella tabella di riferimento
+                        </Text>
+                        <Text
+                          style={[
+                            textStyle('body', breakpoint),
+                            tabularNumbers,
+                            styles.testoForte,
+                            styles.anteprimaStatValore,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {anteprimaRipartizioneMillesimale.sommaRiferimento.toFixed(3)} ‰
+                        </Text>
+                      </View>
+                      <View style={styles.rigaAnteprimaStat}>
+                        <Text
+                          style={[
+                            textStyle('secondary', breakpoint),
+                            styles.testoSecondario,
+                            styles.anteprimaStatLabel,
+                          ]}
+                        >
+                          Nuovo totale riproporzionato
+                        </Text>
+                        <Text
+                          style={[
+                            textStyle('body', breakpoint),
+                            tabularNumbers,
+                            styles.testoForte,
+                            styles.anteprimaStatValore,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {totalePrevistoNum.toFixed(3)} ‰
+                        </Text>
+                      </View>
+                    </View>
+
+                    {anteprimaRipartizioneMillesimale.unitaMancanti.length > 0 ? (
+                      <Alert
+                        tone="warning"
+                        message={`Le seguenti unità non hanno una quota positiva nella tabella di riferimento e verranno impostate a 0,000 ‰: ${anteprimaRipartizioneMillesimale.unitaMancanti
+                          .map((id) => {
+                            const u = unitaPartecipanti.find((item) => item.id === id);
+                            return u ? `Int. ${u.interno}` : id;
+                          })
+                          .join(', ')}.`}
+                      />
+                    ) : null}
+
+                    <View style={styles.listaAnteprimaRighe}>
+                      {unitaPartecipanti.slice(0, 8).map((u) => {
+                        const rifVal =
+                          tabellaRiferimentoSelezionata?.quote.find((q) => q.unitaId === u.id)
+                            ?.valoreMillesimale ?? 0;
+                        const nuovoVal = anteprimaRipartizioneMillesimale.quote[u.id] ?? 0;
+                        return (
+                          <View key={u.id} style={styles.rigaAnteprimaItem}>
+                            <Text
+                              style={[textStyle('secondary', breakpoint), styles.anteprimaUnita]}
+                              numberOfLines={1}
+                            >
+                              Int. {u.interno} · {u.palazzoNome}
+                            </Text>
+                            <Text
+                              style={[textStyle('secondary', breakpoint), tabularNumbers, styles.anteprimaValori]}
+                            >
+                              {rifVal.toFixed(3)} → {nuovoVal.toFixed(3)} ‰
+                            </Text>
+                          </View>
+                        );
+                      })}
+                      {unitaPartecipanti.length > 8 ? (
+                        <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                          …e altre {unitaPartecipanti.length - 8} unità nell’elenco principale.
+                        </Text>
+                      ) : null}
+                    </View>
+                  </>
+                )
+              ) : null}
+            </>
+          )}
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1227,5 +1489,53 @@ const styles = StyleSheet.create({
     borderWidth: borderWidths.thin,
     borderColor: colors.border,
     borderRadius: radii.card,
+  },
+  formModale: {
+    gap: space[4],
+    paddingBottom: space[2],
+  },
+  boxAnteprimaMillesimale: {
+    gap: space[2],
+    padding: space[4],
+    backgroundColor: colors.background,
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    borderRadius: radii.card,
+  },
+  rigaAnteprimaStat: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space[3],
+  },
+  anteprimaStatLabel: {
+    flex: 1,
+    minWidth: 0,
+  },
+  anteprimaStatValore: {
+    flexShrink: 0,
+  },
+  listaAnteprimaRighe: {
+    gap: space[2],
+    padding: space[3],
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    borderRadius: radii.control,
+    backgroundColor: colors.surface,
+  },
+  rigaAnteprimaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space[3],
+  },
+  anteprimaUnita: {
+    flex: 1,
+    minWidth: 0,
+    color: colors.text.primary,
+  },
+  anteprimaValori: {
+    flexShrink: 0,
+    color: colors.brand.navy,
   },
 });
