@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from 'react-native';
+import React from 'react';
+import { Platform, Pressable, StyleSheet, Text, View, type PressableStateCallbackType } from 'react-native';
 import type { IRaccoltaDifferenziata } from '@iocondo/shared-types';
 import { GIORNI_SETTIMANA, metadatiTipoRifiuto, type CategoriaRifiuto, type GiornoSettimana } from '@iocondo/data';
 import { Badge, Icon, borderWidths, colors, focusRing, layout, radii, space, textStyle, touchTarget, useBreakpoint } from '@iocondo/ui';
@@ -8,7 +8,7 @@ type WebPressState = PressableStateCallbackType & { focused?: boolean; hovered?:
 
 /**
  * Colori dei contenitori, come li si riconosce sotto casa. Sfondo tenue e testo scuro
- * (contrasto >= 4,5:1); la striscia a sinistra porta il colore pieno del bidone.
+ * (contrasto >= 4,5:1); bordo pieno del colore del bidone.
  */
 export const COLORI_BIDONE: Record<CategoriaRifiuto, { pieno: string; sfondo: string; testo: string }> = {
   organico: { pieno: '#7A4E2D', sfondo: '#F3EAE2', testo: '#4A2E19' },
@@ -37,7 +37,11 @@ export function settimanaDaOggi(oggi: GiornoSettimana, daOggi = true) {
   });
 }
 
-/** Un bidone: colore, icona, nome, eventuale nota oraria e indicatore di modifica se interattivo. */
+/**
+ * Un bidone colorato:
+ * - `grande`: riquadro grande per il box Hero "Stasera porta fuori:"
+ * - compatto: pill colorato nella riga settimanale (in linea su desktop/tablet, a tutta larghezza su mobile).
+ */
 export function Bidone({
   turno,
   grande = false,
@@ -47,36 +51,46 @@ export function Bidone({
   grande?: boolean;
   onPress?: () => void;
 }) {
-  const { breakpoint } = useBreakpoint();
+  const { breakpoint, isMobile } = useBreakpoint();
   const c = coloreBidone(turno.tipo_rifiuto);
   const meta = metadatiTipoRifiuto(turno.tipo_rifiuto);
-  const contenuto = (
-    <>
-      <View style={styles.bidoneTesta}>
-        <View style={styles.bidoneTitoloWrap}>
-          <Icon name={meta.icona} size={grande ? 'action' : 'indicator'} color={c.testo} />
-          <Text style={[textStyle(grande ? 'h4' : 'label', breakpoint), styles.bidoneNome, { color: c.testo }]}>
-            {turno.tipo_rifiuto}
-          </Text>
-        </View>
-        {onPress ? <Icon name="pencil" size="indicator" color={c.testo} /> : null}
+
+  const contenuto = grande ? (
+    <View style={styles.bidoneGrandeRiga}>
+      <Icon name={meta.icona} size="card" color={c.testo} />
+      <View style={styles.bidoneGrandeTesti}>
+        <Text style={[textStyle('h3', breakpoint), { color: c.testo }]}>{turno.tipo_rifiuto}</Text>
+        {turno.note?.trim() ? (
+          <Text style={[textStyle('body', breakpoint), { color: c.testo }]}>{turno.note}</Text>
+        ) : null}
       </View>
+      {onPress ? <Icon name="pencil" size="indicator" color={c.testo} /> : null}
+    </View>
+  ) : (
+    <View style={styles.bidoneCompattoRiga}>
+      <Icon name={meta.icona} size="indicator" color={c.testo} />
+      <Text style={[textStyle('label', breakpoint), styles.bidoneCompattoNome, { color: c.testo }]}>
+        {turno.tipo_rifiuto}
+      </Text>
       {turno.note?.trim() ? (
-        <View style={styles.bidoneNotaRiga}>
-          <Icon name="clock" size="indicator" color={c.testo} />
-          <Text style={[textStyle(grande ? 'body' : 'support', breakpoint), styles.bidoneNotaTesto, { color: c.testo }]}>
-            {turno.note}
-          </Text>
-        </View>
+        <Text
+          numberOfLines={isMobile ? 2 : 1}
+          style={[textStyle('support', breakpoint), styles.bidoneCompattoNota, { color: c.testo }]}
+        >
+          · {turno.note}
+        </Text>
       ) : null}
-    </>
+      {onPress ? <Icon name="pencil" size="indicator" color={c.testo} /> : null}
+    </View>
   );
+
   const stileBase = [
-    styles.bidone,
-    grande && styles.bidoneGrande,
-    { backgroundColor: c.sfondo, borderLeftColor: c.pieno },
+    grande ? styles.bidoneGrande : [styles.bidoneCompatto, isMobile && styles.bidoneCompattoMobile],
+    { backgroundColor: c.sfondo, borderColor: c.pieno },
   ];
+
   if (!onPress) return <View style={stileBase}>{contenuto}</View>;
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -99,91 +113,130 @@ export function Bidone({
 }
 
 /**
- * Griglia dei 7 giorni della settimana: 4 + 3 schede bianche su desktop, 2 colonne su tablet
- * e 1 colonna su smartphone. Evidenzia Oggi e Domani e consente l'aggiunta rapida su ogni giorno.
+ * Lista settimanale fissa (Lunedì -> Domenica):
+ * - Desktop / Tablet: righe orizzontali dentro un pannello bianco unico con "Oggi" evidenziato.
+ * - Smartphone: righe impilate verticalmente con i bidoni disposti in colonna.
  */
 export function SettimanaRaccolta({
   turni,
   oggi,
   onPressTurno,
   onAggiungi,
-  daLunedi = false,
+  daLunedi = true,
 }: {
   turni: readonly IRaccoltaDifferenziata[];
   oggi: GiornoSettimana;
-  /** Settimana fissa da lunedì a domenica invece che a partire da oggi. */
+  /** Settimana fissa da lunedì a domenica (default true). */
   daLunedi?: boolean;
   onPressTurno?: (t: IRaccoltaDifferenziata) => void;
   onAggiungi?: (giorno: GiornoSettimana) => void;
 }) {
-  const { breakpoint, isDesktop, isMobile } = useBreakpoint();
-  const [larghezza, setLarghezza] = useState(0);
+  const { breakpoint, isMobile } = useBreakpoint();
   const giorni = settimanaDaOggi(oggi, !daLunedi);
-  const colonne = isDesktop ? 4 : isMobile ? 1 : 2;
-  const distanza = isMobile ? space[3] : space[4];
-  const cella =
-    larghezza === 0
-      ? undefined
-      : Math.floor((larghezza - distanza * (colonne - 1)) / colonne);
 
   return (
-    <View
-      onLayout={(evento: LayoutChangeEvent) => setLarghezza(evento.nativeEvent.layout.width)}
-      style={[styles.griglia, { gap: distanza }]}
-    >
-      {giorni.map((g) => {
+    <View style={styles.contenitoreSettimana}>
+      {giorni.map((g, idx) => {
         const delGiorno = turni.filter((t) => t.giorno_settimana === g.numero);
         const isOggi = g.relativo === 'Oggi';
-        const isDomani = g.relativo === 'Domani';
-        const cellaStile =
-          cella === undefined
-            ? colonne === 1
-              ? styles.cellaSingola
-              : { flexBasis: `${100 / colonne - 2}%` as `${number}%`, flexGrow: 1 }
-            : { width: cella };
+        const isUltima = idx === giorni.length - 1;
 
-        return (
-          <View key={g.numero} style={cellaStile}>
-            <View style={[styles.giornoCard, isOggi && styles.giornoCardOggi]}>
-              {isOggi ? <View aria-hidden style={styles.barraOggi} /> : null}
+        if (isMobile) {
+          return (
+            <View
+              key={g.numero}
+              style={[
+                styles.rigaMobile,
+                isOggi && styles.rigaOggi,
+                isUltima && styles.rigaUltima,
+              ]}
+            >
+              {isOggi ? <View aria-hidden style={styles.barraOggiSinistra} /> : null}
 
-              <View style={styles.giornoCorpo}>
-                <View style={styles.giornoTesta}>
+              <View style={styles.testaMobile}>
+                <View style={styles.giornoTitoloInline}>
                   <Text
                     accessibilityRole="header"
                     aria-level={3}
-                    style={[textStyle('h4', breakpoint), styles.giornoNome]}
-                    numberOfLines={1}
+                    style={[
+                      textStyle('h4', breakpoint),
+                      styles.giornoNome,
+                      isOggi && styles.giornoNomeOggi,
+                    ]}
                   >
                     {g.nome}
                   </Text>
                   {isOggi ? <Badge status="in-corso" label="Oggi" /> : null}
-                  {isDomani ? <Badge status="info" label="Domani" /> : null}
                 </View>
-
-                <View style={styles.giornoBidoni}>
-                  {delGiorno.length === 0 ? (
-                    <Text style={[textStyle('support', breakpoint), styles.nessuno]}>
-                      Nessun ritiro
-                    </Text>
-                  ) : (
-                    delGiorno.map((t) => (
-                      <Bidone
-                        key={t.id}
-                        turno={t}
-                        onPress={onPressTurno ? () => onPressTurno(t) : undefined}
-                      />
-                    ))
-                  )}
-                </View>
+                {onAggiungi ? <Aggiungi nomeGiorno={g.nome} onPress={() => onAggiungi(g.numero)} /> : null}
               </View>
 
-              {onAggiungi ? (
-                <View style={styles.aggiungiWrap}>
-                  <Aggiungi nomeGiorno={g.nome} onPress={() => onAggiungi(g.numero)} />
-                </View>
-              ) : null}
+              <View style={styles.bidoniMobileColonna}>
+                {delGiorno.length === 0 ? (
+                  <Text style={[textStyle('secondary', breakpoint), styles.nessuno]}>
+                    Nessun ritiro
+                  </Text>
+                ) : (
+                  delGiorno.map((t) => (
+                    <Bidone
+                      key={t.id}
+                      turno={t}
+                      onPress={onPressTurno ? () => onPressTurno(t) : undefined}
+                    />
+                  ))
+                )}
+              </View>
             </View>
+          );
+        }
+
+        return (
+          <View
+            key={g.numero}
+            style={[
+              styles.rigaDesktop,
+              isOggi && styles.rigaOggi,
+              isUltima && styles.rigaUltima,
+            ]}
+          >
+            {isOggi ? <View aria-hidden style={styles.barraOggiSinistra} /> : null}
+
+            <View style={styles.colonnaGiornoDesktop}>
+              <Text
+                accessibilityRole="header"
+                aria-level={3}
+                style={[
+                  textStyle('h4', breakpoint),
+                  styles.giornoNome,
+                  isOggi && styles.giornoNomeOggi,
+                ]}
+              >
+                {g.nome}
+              </Text>
+              {isOggi ? <Badge status="in-corso" label="Oggi" /> : null}
+            </View>
+
+            <View style={styles.areaBidoniDesktop}>
+              {delGiorno.length === 0 ? (
+                <Text style={[textStyle('secondary', breakpoint), styles.nessuno]}>
+                  Nessun ritiro
+                </Text>
+              ) : (
+                delGiorno.map((t) => (
+                  <Bidone
+                    key={t.id}
+                    turno={t}
+                    onPress={onPressTurno ? () => onPressTurno(t) : undefined}
+                  />
+                ))
+              )}
+            </View>
+
+            {onAggiungi ? (
+              <View style={styles.aggiungiDesktop}>
+                <Aggiungi nomeGiorno={g.nome} onPress={() => onAggiungi(g.numero)} />
+              </View>
+            ) : null}
           </View>
         );
       })}
@@ -218,107 +271,130 @@ const focusStyleWeb =
   Platform.OS === 'web' ? (focusRing as object) : { borderColor: colors.focus, borderWidth: 2 };
 
 const styles = StyleSheet.create({
-  griglia: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignSelf: 'stretch',
-    alignItems: 'stretch',
-  },
-  cellaSingola: {
-    width: '100%',
-  },
-  giornoCard: {
-    flex: 1,
-    justifyContent: 'space-between',
+  contenitoreSettimana: {
     backgroundColor: colors.surface,
     borderWidth: borderWidths.thin,
     borderColor: colors.border,
     borderRadius: radii.card,
-    padding: space[4],
-    gap: space[3],
     overflow: 'hidden',
   },
-  giornoCardOggi: {
-    borderColor: colors.action.default,
+  rigaDesktop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[4],
+    paddingVertical: space[3],
+    paddingHorizontal: space[5],
+    borderBottomWidth: borderWidths.thin,
+    borderBottomColor: colors.border,
   },
-  barraOggi: {
+  rigaMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: space[3],
+    padding: space[4],
+    borderBottomWidth: borderWidths.thin,
+    borderBottomColor: colors.border,
+  },
+  rigaOggi: {
+    backgroundColor: colors.semantic.info.background,
+  },
+  rigaUltima: {
+    borderBottomWidth: 0,
+  },
+  barraOggiSinistra: {
     position: 'absolute',
-    top: 0,
     left: 0,
-    right: 0,
-    height: layout.navIndicator,
+    top: 0,
+    bottom: 0,
+    width: layout.navIndicator,
     backgroundColor: colors.action.default,
   },
-  giornoCorpo: {
-    gap: space[3],
+  colonnaGiornoDesktop: {
+    width: 148,
+    flexShrink: 0,
+    alignItems: 'flex-start',
+    gap: space[1],
   },
-  giornoTesta: {
+  testaMobile: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space[2],
-    minHeight: 28,
+  },
+  giornoTitoloInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[2],
+    flexWrap: 'wrap',
   },
   giornoNome: {
     color: colors.brand.navy,
-    flexShrink: 1,
   },
-  giornoBidoni: {
+  giornoNomeOggi: {
+    color: colors.action.default,
+  },
+  areaBidoniDesktop: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space[2],
+  },
+  bidoniMobileColonna: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
     gap: space[2],
   },
   nessuno: {
     color: colors.text.muted,
-    paddingVertical: space[2],
+    paddingVertical: space[1],
   },
-  bidone: {
+  bidoneGrande: {
     alignSelf: 'stretch',
+    borderWidth: borderWidths.thin * 2,
+    borderRadius: radii.card,
+    paddingVertical: space[4],
+    paddingHorizontal: space[5],
+  },
+  bidoneGrandeRiga: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space[4],
+  },
+  bidoneGrandeTesti: {
+    flex: 1,
     minWidth: 0,
-    borderLeftWidth: 4,
+    gap: space[1],
+  },
+  bidoneCompatto: {
+    borderWidth: borderWidths.thin,
     borderRadius: radii.control,
     paddingVertical: space[2],
     paddingHorizontal: space[3],
-    gap: space[1],
   },
-  bidoneGrande: {
-    borderLeftWidth: 6,
-    paddingVertical: space[3],
-    paddingHorizontal: space[4],
-    gap: space[1],
+  bidoneCompattoMobile: {
+    alignSelf: 'stretch',
+  },
+  bidoneCompattoRiga: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: space[2],
+  },
+  bidoneCompattoNome: {
+    flexShrink: 1,
+  },
+  bidoneCompattoNota: {
+    flexShrink: 1,
+    opacity: 0.85,
   },
   bidonePremuto: {
     opacity: 0.9,
   },
-  bidoneTesta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space[2],
-    minWidth: 0,
-  },
-  bidoneTitoloWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[2],
-    flex: 1,
-    minWidth: 0,
-  },
-  bidoneNome: {
-    flexShrink: 1,
-    minWidth: 0,
-    ...({ overflowWrap: 'break-word', wordBreak: 'break-word' } as object),
-  },
-  bidoneNotaRiga: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: space[1],
-  },
-  bidoneNotaTesto: {
-    flex: 1,
-    minWidth: 0,
-  },
   premibile: Platform.OS === 'web' ? ({ cursor: 'pointer' } as object) : {},
-  aggiungiWrap: {
-    marginTop: 'auto',
+  aggiungiDesktop: {
+    flexShrink: 0,
   },
   aggiungi: {
     flexDirection: 'row',

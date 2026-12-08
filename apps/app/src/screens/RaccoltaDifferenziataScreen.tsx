@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AppState, type AppStateStatus, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import type { IRaccoltaDifferenziata } from '@iocondo/shared-types';
 import { contestoGiorniRaccolta, turniDelGiorno } from '@iocondo/data';
 import {
-  Badge,
   Card,
   EmptyState,
   ErrorState,
-  Icon,
   LoadingState,
   NonAutorizzato,
   PageHeader,
+  borderWidths,
   colors,
   radii,
   space,
@@ -26,7 +25,8 @@ import { services } from '@/services';
 
 /**
  * Pagina "Raccolta differenziata" per Condòmino e Portiere (`/raccolta-differenziata`):
- * evidenza immediata in due card affiancate per Oggi e Domani e griglia settimanale di 7 schede giorno.
+ * in alto il riquadro "Stasera porta fuori:" per il ritiro di domani (senza note fisse sul luogo),
+ * sotto il calendario fisso da Lunedì a Domenica con Oggi evidenziato.
  */
 export function RaccoltaDifferenziataScreen() {
   const consentito = useAccessoConsentito();
@@ -88,39 +88,16 @@ function RaccoltaDifferenziataContenuto() {
   const adesso = useMemo(() => new Date(), []);
   const contesto = useMemo(() => contestoGiorniRaccolta(adesso), [adesso]);
 
-  const turniOggi = useMemo(
-    () => turniDelGiorno(turni, contesto.oggi),
-    [turni, contesto.oggi],
-  );
   const turniDomani = useMemo(
     () => turniDelGiorno(turni, contesto.domani),
     [turni, contesto.domani],
   );
 
-  const schedeInEvidenza = [
-    {
-      chiave: 'oggi',
-      giorno: contesto.nomeOggi,
-      badge: 'Oggi',
-      badgeStatus: 'in-corso' as const,
-      isOggi: true,
-      lista: turniOggi,
-    },
-    {
-      chiave: 'domani',
-      giorno: contesto.nomeDomani,
-      badge: 'Domani',
-      badgeStatus: 'info' as const,
-      isOggi: false,
-      lista: turniDomani,
-    },
-  ];
-
   return (
     <View style={styles.pagina}>
       <PageHeader
         title="Raccolta differenziata"
-        subtitle={condominio ? `Turni di esposizione per ${condominio.nome}.` : undefined}
+        subtitle={condominio ? `Calendario settimanale per ${condominio.nome}.` : undefined}
       />
 
       {blocco.stato === 'caricamento' ? (
@@ -139,52 +116,35 @@ function RaccoltaDifferenziataContenuto() {
 
       {blocco.stato === 'pronto' && turni.length > 0 ? (
         <View style={styles.contenuto}>
-          {/* Oggi e Domani in evidenza dentro due Card affiancate della stessa altezza */}
-          <View style={[styles.oggiDomani, isMobile && styles.oggiDomaniMobile]}>
-            {schedeInEvidenza.map((item) => (
-              <Card
-                key={item.chiave}
-                style={[styles.oggiDomaniCard, isMobile && styles.oggiDomaniCardMobile]}
+          <Card style={[styles.heroCard, isMobile && styles.heroCardMobile]}>
+            <View style={styles.heroTesta}>
+              <Text
+                accessibilityRole="header"
+                aria-level={2}
+                style={[textStyle('h3', breakpoint), styles.heroTitolo]}
               >
-                <View style={styles.riquadroHeader}>
-                  <View style={styles.riquadroTitoloWrap}>
-                    <View
-                      style={[
-                        styles.riquadroIcona,
-                        item.isOggi ? styles.riquadroIconaOggi : styles.riquadroIconaDomani,
-                      ]}
-                    >
-                      <Icon
-                        name="calendar-days"
-                        size="action"
-                        color={item.isOggi ? colors.tile.teal.foreground : colors.tile.blue.foreground}
-                      />
-                    </View>
-                    <Text
-                      accessibilityRole="header"
-                      aria-level={2}
-                      style={[textStyle('h3', breakpoint), styles.testoPrimario]}
-                    >
-                      {item.giorno}
-                    </Text>
-                  </View>
-                  <Badge status={item.badgeStatus} label={item.badge} />
-                </View>
+                Stasera porta fuori:
+              </Text>
+              <Text style={[textStyle('secondary', breakpoint), styles.testoSecondario]}>
+                Ritiro di domani, {contesto.nomeDomani.toLowerCase()}
+              </Text>
+            </View>
 
-                {item.lista.length === 0 ? (
-                  <Text style={[textStyle('body', breakpoint), styles.testoMuted]}>
-                    Nessun ritiro previsto.
-                  </Text>
-                ) : (
-                  <View style={styles.listaBidoni}>
-                    {item.lista.map((t) => (
-                      <Bidone key={t.id} turno={t} grande />
-                    ))}
-                  </View>
-                )}
-              </Card>
-            ))}
-          </View>
+            {turniDomani.length === 0 ? (
+              <View style={styles.vuotoDomani}>
+                <Text style={[textStyle('h2', breakpoint), styles.testoPrimario]}>Niente</Text>
+                <Text style={[textStyle('body', breakpoint), styles.testoSecondario]}>
+                  Domani non passa nessuno.
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.listaBidoni}>
+                {turniDomani.map((t) => (
+                  <Bidone key={t.id} turno={t} grande />
+                ))}
+              </View>
+            )}
+          </Card>
 
           <View style={styles.settimanaSezione}>
             <Text
@@ -210,60 +170,35 @@ const styles = StyleSheet.create({
   contenuto: {
     gap: space[6],
   },
-  oggiDomani: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
+  heroCard: {
+    borderWidth: borderWidths.thin * 2,
+    borderColor: colors.borderStrong,
+    borderRadius: radii.modal,
+    padding: space[6],
     gap: space[4],
   },
-  oggiDomaniMobile: {
-    flexDirection: 'column',
+  heroCardMobile: {
+    padding: space[4],
   },
-  oggiDomaniCard: {
-    flex: 1,
-    minWidth: 0,
+  heroTesta: {
+    gap: space[1],
   },
-  oggiDomaniCardMobile: {
-    flexGrow: 0,
-    flexShrink: 0,
-    flexBasis: 'auto',
-    alignSelf: 'stretch',
+  heroTitolo: {
+    color: colors.brand.navy,
   },
-  riquadroHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: space[2],
-  },
-  riquadroTitoloWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space[3],
-    flexShrink: 1,
-  },
-  riquadroIcona: {
-    width: space[10],
-    height: space[10],
-    borderRadius: radii.control,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  riquadroIconaOggi: {
-    backgroundColor: colors.tile.teal.background,
-  },
-  riquadroIconaDomani: {
-    backgroundColor: colors.tile.blue.background,
+  vuotoDomani: {
+    gap: space[1],
   },
   listaBidoni: {
     gap: space[3],
   },
   settimanaSezione: {
-    gap: space[4],
+    gap: space[3],
   },
   testoPrimario: {
     color: colors.text.primary,
   },
-  testoMuted: {
-    color: colors.text.muted,
+  testoSecondario: {
+    color: colors.text.secondary,
   },
 });
