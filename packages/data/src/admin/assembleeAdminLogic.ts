@@ -814,3 +814,564 @@ export function badgeStatoAssembleaAdmin(stato: StatoAssembleaAdmin): {
       return { label: stato, status: 'neutral' };
   }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 6. Generazione Verbale Riassuntivo A4 (HTML per PDF / stampa)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function escapeHtmlVerbale(valore: string | null | undefined): string {
+  if (!valore) return '';
+  return String(valore)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export interface VerbaleAssembleaPdfInput {
+  condominioNome: string;
+  condominioIndirizzo?: string | null;
+  condominioCitta?: string | null;
+  assemblea: AssembleaAdminView;
+  convocazione: ConvocazioneAttiva;
+  unitaList: readonly UnitaAssembleaView[];
+  presenzeMap: Readonly<Record<string, PresenzaUnitaView>>;
+  puntiOdg: readonly PuntoOdgAdminView[];
+  votiPerPunto: Readonly<Record<string, Readonly<Record<string, VotoSceltaAdmin>>>>;
+  tipiDeliberaPunti?: Readonly<Record<string, TipoDelibera>>;
+  totaleMillesimi?: number;
+  dataGenerazione?: Date;
+}
+
+/**
+ * Costruisce il nome file sicuro per l'esportazione PDF del verbale assembleare.
+ */
+export function nomeFileVerbaleAssemblea(input: {
+  titolo?: string | null;
+  tipo: TipoAssembleaAdmin;
+  data: string;
+}): string {
+  const titoloGrezzo = input.titolo?.trim() || titoloDefaultAssemblea(input.tipo);
+  const slug = titoloGrezzo
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+
+  const d = new Date(input.data);
+  const dataIso = Number.isNaN(d.getTime())
+    ? new Date().toISOString().slice(0, 10)
+    : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  return `verbale-${slug || 'assemblea'}-${dataIso}.pdf`;
+}
+
+function formattaDataOraVerbale(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('it-IT', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function etichettaPresenzaVerbale(pres: PresenzaUnitaView | undefined): string {
+  if (!pres || pres.modalita === 'ASSENTE') return 'Assente';
+  if (pres.modalita === 'DELEGA') {
+    return pres.delegatoNome ? `Delega a ${pres.delegatoNome}` : 'Per delega';
+  }
+  return 'Presente';
+}
+
+function etichettaVotoVerbale(voto: RigaNominaleVerbale['votoEspresso']): string {
+  switch (voto) {
+    case 'FAVOREVOLE':
+      return 'Favorevole';
+    case 'CONTRARIO':
+      return 'Contrario';
+    case 'ASTENUTO':
+      return 'Astenuto';
+    case 'NON_ESPRESSO':
+      return 'Non espresso';
+    case 'ASSENTE':
+      return 'Assente';
+  }
+}
+
+/**
+ * Genera il documento HTML A4 pronto per esportazione PDF / stampa dell'assemblea conclusa:
+ * - Intestazione con condominio, titolo, tipo, data/ora, convocazione, luogo e tabella millesimale;
+ * - Sezione 1: Appello, Presenze, Deleghe e Quorum Costitutivo (art. 1136 c.c. e art. 67 disp. att. c.c.);
+ * - Sezione 2: Ordine del Giorno, Votazioni Nominali ed Esiti per ogni punto ODG;
+ * - Sezione 3: Chiusura della Seduta e riquadri firme Presidente e Segretario.
+ */
+export function generaHtmlVerbaleAssemblea(input: VerbaleAssembleaPdfInput): string {
+  const totaleMillesimi =
+    input.totaleMillesimi && input.totaleMillesimi > 0 ? input.totaleMillesimi : 1000;
+  const dataGen = input.dataGenerazione ?? new Date();
+  const dataGenFmt = dataGen.toLocaleDateString('it-IT', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  let testePresenti = 0;
+  let millesimiPresenti = 0;
+  for (const u of input.unitaList) {
+    const p = input.presenzeMap[u.id];
+    if (p && p.modalita !== 'ASSENTE') {
+      testePresenti += 1;
+      millesimiPresenti += u.valoreMillesimale || 0;
+    }
+  }
+
+  const quorumCost = calcolaQuorumCostitutivo({
+    convocazione: input.convocazione,
+    testePresenti,
+    testeTotali: input.unitaList.length,
+    millesimiPresenti,
+    totaleMillesimi,
+  });
+
+  const delegheInfo = verificaCumuloDeleghe(input.unitaList, input.presenzeMap, totaleMillesimi);
+
+  const titoloAssemblea =
+    input.assemblea.titolo?.trim() || titoloDefaultAssemblea(input.assemblea.tipo);
+  const tipoEtichetta =
+    input.assemblea.tipo === 'STRAORDINARIA' ? 'Assemblea Straordinaria' : 'Assemblea Ordinaria';
+  const convocazioneEtichetta =
+    input.convocazione === 'PRIMA' ? '1ª Convocazione' : '2ª Convocazione';
+  const indirizzoCompleto = [input.condominioIndirizzo, input.condominioCitta]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join(' — ');
+
+  const righePresenzeHtml = input.unitaList
+    .map((u) => {
+      const pres = input.presenzeMap[u.id];
+      const statoPres = etichettaPresenzaVerbale(pres);
+      const presente = Boolean(pres && pres.modalita !== 'ASSENTE');
+      const edificioScala = [u.palazzoNome, u.scala].filter(Boolean).join(' · ') || '—';
+      return `
+        <tr>
+          <td>Int. ${escapeHtmlVerbale(u.interno)}</td>
+          <td>${escapeHtmlVerbale(edificioScala)}</td>
+          <td>${escapeHtmlVerbale(u.proprietarioNome || 'Proprietario non registrato')}</td>
+          <td class="num">${(u.valoreMillesimale || 0).toFixed(2)} ‰</td>
+          <td><span class="pill ${presente ? 'pill-ok' : 'pill-muted'}">${escapeHtmlVerbale(statoPres)}</span></td>
+        </tr>`;
+    })
+    .join('');
+
+  const puntiOrdinati = [...input.puntiOdg].sort((a, b) => a.ordine - b.ordine);
+
+  const puntiHtml =
+    puntiOrdinati.length === 0
+      ? '<p class="muted-box">Nessun punto all’Ordine del Giorno registrato per questa seduta.</p>'
+      : puntiOrdinati
+          .map((punto) => {
+            const votiPunto = input.votiPerPunto[punto.id] ?? {};
+            const tipoDelibera =
+              input.tipiDeliberaPunti?.[punto.id] ??
+              punto.tipoDelibera ??
+              (input.assemblea.tipo === 'STRAORDINARIA' ? 'STRAORDINARIA' : 'ORDINARIA');
+            const esito = calcolaQuorumDeliberativo({
+              tipoAssemblea: input.assemblea.tipo,
+              convocazione: input.convocazione,
+              tipoDelibera,
+              totaleMillesimiEdificio: totaleMillesimi,
+              unitaList: input.unitaList,
+              presenzeMap: input.presenzeMap,
+              votiMap: votiPunto,
+            });
+            const righeNominali = generaTabellaNominalePunto(
+              input.unitaList,
+              input.presenzeMap,
+              votiPunto,
+            );
+
+            const righeVotiHtml = righeNominali
+              .map((r) => {
+                const delegaNota = r.delegato ? ` (delega a ${r.delegato})` : '';
+                const classeVoto =
+                  r.votoEspresso === 'FAVOREVOLE'
+                    ? 'pill-ok'
+                    : r.votoEspresso === 'CONTRARIO'
+                      ? 'pill-err'
+                      : r.votoEspresso === 'ASTENUTO'
+                        ? 'pill-warn'
+                        : 'pill-muted';
+                return `
+                  <tr>
+                    <td>Int. ${escapeHtmlVerbale(r.interno)}</td>
+                    <td>${escapeHtmlVerbale(r.proprietario)}${escapeHtmlVerbale(delegaNota)}</td>
+                    <td class="num">${r.valoreMillesimale.toFixed(2)} ‰</td>
+                    <td><span class="pill ${classeVoto}">${escapeHtmlVerbale(etichettaVotoVerbale(r.votoEspresso))}</span></td>
+                  </tr>`;
+              })
+              .join('');
+
+            return `
+              <div class="odg-block">
+                <div class="odg-header">
+                  <div>
+                    <div class="odg-kicker">Punto n. ${punto.ordine} · Delibera ${tipoDelibera === 'STRAORDINARIA' ? 'Straordinaria' : 'Ordinaria'}</div>
+                    <h3>${escapeHtmlVerbale(punto.titoloPunto)}</h3>
+                  </div>
+                  <span class="badge ${esito.approvata ? 'badge-ok' : 'badge-err'}">${escapeHtmlVerbale(esito.esito)}</span>
+                </div>
+                ${
+                  punto.descrizione
+                    ? `<p class="odg-desc">${escapeHtmlVerbale(punto.descrizione)}</p>`
+                    : ''
+                }
+                <div class="summary-grid">
+                  <div class="summary-cell">
+                    <span class="lbl">Favorevoli</span>
+                    <span class="val">${esito.testeFavorevoli} teste · ${esito.millesimiFavorevoli.toFixed(2)} ‰</span>
+                  </div>
+                  <div class="summary-cell">
+                    <span class="lbl">Contrari</span>
+                    <span class="val">${esito.testeContrarie} teste · ${esito.millesimiContrari.toFixed(2)} ‰</span>
+                  </div>
+                  <div class="summary-cell">
+                    <span class="lbl">Astenuti</span>
+                    <span class="val">${esito.testeAstenute} teste · ${esito.millesimiAstenuti.toFixed(2)} ‰</span>
+                  </div>
+                  <div class="summary-cell">
+                    <span class="lbl">Quorum richiesto</span>
+                    <span class="val">&gt; 50% teste · ${esito.millesimiRichiesti.toFixed(2)} ‰</span>
+                  </div>
+                </div>
+                <p class="motivazione">${escapeHtmlVerbale(esito.motivazione)}</p>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Unità</th>
+                      <th>Condòmino / Delega</th>
+                      <th class="num">Millesimi</th>
+                      <th>Voto espresso</th>
+                    </tr>
+                  </thead>
+                  <tbody>${righeVotiHtml}</tbody>
+                </table>
+              </div>`;
+          })
+          .join('');
+
+  return `<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <title>Verbale — ${escapeHtmlVerbale(titoloAssemblea)}</title>
+  <style>
+    @page { size: A4; margin: 16mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      color: #0F172A;
+      font-size: 11px;
+      line-height: 1.45;
+      margin: 0;
+      padding: 0;
+      background: #FFFFFF;
+    }
+    .doc-header {
+      border-bottom: 2px solid #0D3B66;
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .condo-name {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #0D3B66;
+    }
+    .condo-addr {
+      font-size: 10px;
+      color: #475569;
+      margin-top: 2px;
+    }
+    h1 {
+      font-size: 18px;
+      color: #0D3B66;
+      margin: 6px 0 4px 0;
+    }
+    .subtitle {
+      font-size: 11px;
+      color: #475569;
+      margin: 0;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 16px;
+      background: #F8FAFC;
+      border: 1px solid #E5E7EB;
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 18px;
+    }
+    .meta-item .lbl {
+      display: block;
+      font-size: 9px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: #64748B;
+      font-weight: 600;
+    }
+    .meta-item .val {
+      font-size: 11px;
+      color: #0F172A;
+      font-weight: 600;
+    }
+    h2 {
+      font-size: 13px;
+      color: #0D3B66;
+      border-left: 3px solid #0A79AB;
+      padding-left: 8px;
+      margin: 18px 0 10px 0;
+    }
+    h3 {
+      font-size: 12px;
+      color: #0F172A;
+      margin: 2px 0 0 0;
+    }
+    .quorum-box {
+      border: 1px solid #CBD5E1;
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #F8FAFC;
+      margin-bottom: 10px;
+      break-inside: avoid;
+    }
+    .quorum-box.ok { border-color: #86EFAC; background: #F0FDF4; }
+    .quorum-box.err { border-color: #FCA5A5; background: #FEF2F2; }
+    .quorum-title {
+      font-weight: 700;
+      font-size: 11px;
+      color: #0F172A;
+      margin-bottom: 4px;
+    }
+    .note-line {
+      font-size: 10px;
+      color: #475569;
+      margin: 4px 0 10px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 6px;
+      margin-bottom: 12px;
+      font-size: 10px;
+    }
+    th, td {
+      border: 1px solid #E5E7EB;
+      padding: 5px 7px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    th {
+      background: #F1F5F9;
+      color: #0D3B66;
+      font-weight: 600;
+    }
+    .num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .badge-ok { background: #DCFCE7; color: #15803D; border: 1px solid #86EFAC; }
+    .badge-err { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
+    .badge-stato { background: #E0F2FE; color: #0369A1; border: 1px solid #BAE6FD; }
+    .pill {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 9.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .pill-ok { background: #F0FDF4; color: #15803D; }
+    .pill-err { background: #FEF2F2; color: #B91C1C; }
+    .pill-warn { background: #FFFBEB; color: #B45309; }
+    .pill-muted { background: #F1F5F9; color: #475569; }
+    .odg-block {
+      border: 1px solid #E5E7EB;
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      break-inside: avoid;
+    }
+    .odg-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      margin-bottom: 6px;
+    }
+    .odg-kicker {
+      font-size: 9.5px;
+      text-transform: uppercase;
+      color: #0A79AB;
+      font-weight: 700;
+    }
+    .odg-desc {
+      margin: 4px 0 8px 0;
+      color: #475569;
+    }
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin: 6px 0;
+    }
+    .summary-cell {
+      background: #F8FAFC;
+      border: 1px solid #E5E7EB;
+      border-radius: 4px;
+      padding: 5px 7px;
+    }
+    .summary-cell .lbl {
+      display: block;
+      font-size: 9px;
+      color: #64748B;
+    }
+    .summary-cell .val {
+      font-size: 10px;
+      font-weight: 600;
+      color: #0F172A;
+    }
+    .motivazione {
+      font-size: 10px;
+      color: #334155;
+      margin: 6px 0;
+      font-weight: 500;
+    }
+    .muted-box {
+      padding: 10px;
+      background: #F8FAFC;
+      border: 1px solid #E5E7EB;
+      border-radius: 6px;
+      color: #64748B;
+    }
+    .firme-section {
+      margin-top: 22px;
+      padding-top: 12px;
+      border-top: 1px solid #CBD5E1;
+      break-inside: avoid;
+    }
+    .firme-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px;
+      margin-top: 14px;
+    }
+    .firma-box {
+      border-top: 1px solid #475569;
+      padding-top: 6px;
+      margin-top: 34px;
+      font-size: 10px;
+      color: #334155;
+      text-align: center;
+    }
+    .doc-footer {
+      margin-top: 16px;
+      font-size: 9px;
+      color: #64748B;
+      text-align: right;
+    }
+  </style>
+</head>
+<body>
+  <header class="doc-header">
+    <div>
+      <div class="condo-name">${escapeHtmlVerbale(input.condominioNome)}</div>
+      ${indirizzoCompleto ? `<div class="condo-addr">${escapeHtmlVerbale(indirizzoCompleto)}</div>` : ''}
+      <h1>Verbale Riassuntivo — ${escapeHtmlVerbale(titoloAssemblea)}</h1>
+      <p class="subtitle">${escapeHtmlVerbale(tipoEtichetta)} · ${escapeHtmlVerbale(formattaDataOraVerbale(input.assemblea.data))}</p>
+    </div>
+    <span class="badge badge-stato">CONCLUSA</span>
+  </header>
+
+  <section class="meta-grid">
+    <div class="meta-item">
+      <span class="lbl">Convocazione valida applicata</span>
+      <span class="val">${escapeHtmlVerbale(convocazioneEtichetta)}</span>
+    </div>
+    <div class="meta-item">
+      <span class="lbl">Tabella millesimale di riferimento</span>
+      <span class="val">${escapeHtmlVerbale(input.assemblea.tabellaMillesimaleNome || 'Tabella Generale (1000 ‰)')}</span>
+    </div>
+    <div class="meta-item">
+      <span class="lbl">Luogo e convocazioni</span>
+      <span class="val">${escapeHtmlVerbale(input.assemblea.luogo || 'Sede in presenza')}</span>
+    </div>
+    <div class="meta-item">
+      <span class="lbl">Unità partecipanti / Punti ODG</span>
+      <span class="val">${input.unitaList.length} unità · ${puntiOrdinati.length} punti all'ODG</span>
+    </div>
+  </section>
+
+  <h2>1. Appello, Presenze, Deleghe e Quorum Costitutivo (Art. 1136 c.c.)</h2>
+  <div class="quorum-box ${quorumCost.valido ? 'ok' : 'err'}">
+    <div class="quorum-title">${escapeHtmlVerbale(quorumCost.badgeLabel)}</div>
+    <div>${escapeHtmlVerbale(quorumCost.messaggio)}</div>
+  </div>
+  <p class="note-line">
+    Controllo deleghe ex art. 67 disp. att. c.c.: ${escapeHtmlVerbale(delegheInfo.messaggio)}
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Unità</th>
+        <th>Palazzo / Scala</th>
+        <th>Proprietario</th>
+        <th class="num">Millesimi</th>
+        <th>Presenza / Delega</th>
+      </tr>
+    </thead>
+    <tbody>${righePresenzeHtml}</tbody>
+  </table>
+
+  <h2>2. Ordine del Giorno, Votazioni Nominali ed Esiti (Art. 1136 c.c.)</h2>
+  ${puntiHtml}
+
+  <section class="firme-section">
+    <h2>3. Chiusura della Seduta e Sottoscrizioni</h2>
+    <p class="note-line">
+      Esaurita la discussione di tutti i punti all'Ordine del Giorno, la seduta viene dichiarata formalmente conclusa.
+      Il presente verbale riassuntivo viene redatto per la stampa, la sottoscrizione e la successiva archiviazione nel fascicolo condominiale.
+    </p>
+    <div class="firme-grid">
+      <div class="firma-box">Il Presidente dell'Assemblea<br />(Firma)</div>
+      <div class="firma-box">Il Segretario dell'Assemblea<br />(Firma)</div>
+    </div>
+    <div class="doc-footer">Documento riepilogativo generato da ioCondo il ${escapeHtmlVerbale(dataGenFmt)}</div>
+  </section>
+</body>
+</html>`;
+}

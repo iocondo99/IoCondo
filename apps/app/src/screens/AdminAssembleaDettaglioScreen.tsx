@@ -44,7 +44,9 @@ import {
   calcolaQuorumDeliberativo,
   esportaTestoVerbalePunto,
   estraiSecondaConvocazioneDaLuogo,
+  generaHtmlVerbaleAssemblea,
   generaTabellaNominalePunto,
+  nomeFileVerbaleAssemblea,
   titoloDefaultAssemblea,
   verificaCumuloDeleghe,
   type ConvocazioneAttiva,
@@ -58,6 +60,7 @@ import {
 } from '@iocondo/data';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useProfilo } from '@/context/ProfiloContext';
+import { stampaDocumentoPdfHtml } from '@/lib/stampaPdf';
 import { services } from '@/services';
 
 export function AdminAssembleaDettaglioScreen() {
@@ -137,8 +140,9 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
   const [fileOriginaleVerbale, setFileOriginaleVerbale] = useState<PickedFile | null>(null);
   const [caricamentoVerbaleInCorso, setCaricamentoVerbaleInCorso] = useState(false);
 
-  // Notifica residenti
+  // Notifica residenti e generazione verbale PDF
   const [invioNotificaInCorso, setInvioNotificaInCorso] = useState(false);
+  const [generazionePdfInCorso, setGenerazionePdfInCorso] = useState(false);
 
   // Caricamento dati
   const caricaDati = useCallback(async () => {
@@ -532,6 +536,44 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
     }
   };
 
+  // Genera Verbale PDF riassuntivo per assemblea conclusa
+  const handleGeneraVerbalePdf = async () => {
+    if (!dettaglio || !condominio || dettaglio.assemblea.stato !== 'CONCLUSA') return;
+    setGenerazionePdfInCorso(true);
+    try {
+      const html = generaHtmlVerbaleAssemblea({
+        condominioNome: condominio.nome,
+        condominioIndirizzo: condominio.indirizzo,
+        condominioCitta: condominio.citta,
+        assemblea: dettaglio.assemblea,
+        convocazione: convocazioneAttiva,
+        unitaList: dettaglio.unitaList,
+        presenzeMap: presenzeLocali,
+        puntiOdg: dettaglio.puntiOdg,
+        votiPerPunto: dettaglio.votiPerPunto,
+        tipiDeliberaPunti,
+        totaleMillesimi: 1000,
+      });
+      const nomeFile = nomeFileVerbaleAssemblea({
+        titolo: dettaglio.assemblea.titolo,
+        tipo: dettaglio.assemblea.tipo,
+        data: dettaglio.assemblea.data,
+      });
+      await stampaDocumentoPdfHtml({ html, nomeFile });
+      toast.show({
+        tone: 'success',
+        message: 'Verbale riassuntivo pronto: scegli "Salva come PDF" o stampa.',
+      });
+    } catch (err: any) {
+      toast.show({
+        tone: 'error',
+        message: err?.message || 'Impossibile generare il verbale PDF.',
+      });
+    } finally {
+      setGenerazionePdfInCorso(false);
+    }
+  };
+
   // Notifica chiusura e verbale ai residenti
   const handleNotificaResidenti = async () => {
     if (!condominio?.id || !dettaglio) return;
@@ -654,6 +696,18 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
                 label="Concludi assemblea"
                 icon="check-circle-2"
                 onPress={() => setDialogConcludiAperto(true)}
+              />
+            )}
+
+            {assemblea.stato === 'CONCLUSA' && (
+              <Button
+                fullWidth={isMobile}
+                variant="primary"
+                label="Genera verbale PDF"
+                icon="file-text"
+                onPress={() => void handleGeneraVerbalePdf()}
+                loading={generazionePdfInCorso}
+                accessibilityHint="Genera il verbale riassuntivo completo dell'assemblea conclusa pronto per il salvataggio in PDF o la stampa"
               />
             )}
           </View>
@@ -1330,7 +1384,9 @@ function AdminAssembleaDettaglioContenuto({ assembleaId }: { assembleaId: string
         ) : (
           <View style={styles.boxCaricamentoVerbale}>
             <Text style={styles.istruzioniUploadVerbale}>
-              Carica il file PDF definitivo firmato per concludere la seduta e renderlo accessibile ai condòmini.
+              {assemblea.stato === 'CONCLUSA'
+                ? 'Puoi generare il riepilogo con il pulsante "Genera verbale PDF" in alto, stamparlo per le firme e poi caricare qui il PDF definitivo firmato per i condòmini.'
+                : 'Carica il file PDF definitivo firmato per concludere la seduta e renderlo accessibile ai condòmini.'}
             </Text>
 
             <FileUpload

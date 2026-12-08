@@ -8,7 +8,9 @@ import {
   estraiSecondaConvocazioneDaLuogo,
   filtraAssembleeAdmin,
   formattaLuogoConvocazioni,
+  generaHtmlVerbaleAssemblea,
   generaTabellaNominalePunto,
+  nomeFileVerbaleAssemblea,
   riepilogoAssembleeAdmin,
   validaNuovaAssemblea,
   verificaCumuloDeleghe,
@@ -493,6 +495,180 @@ describe('assembleeAdminLogic', () => {
       assert.deepEqual(badgeStatoAssembleaAdmin('IN_CORSO'), { label: 'In corso', status: 'warning' });
       assert.deepEqual(badgeStatoAssembleaAdmin('CONCLUSA'), { label: 'Conclusa', status: 'success' });
       assert.deepEqual(badgeStatoAssembleaAdmin('BOZZA'), { label: 'Bozza', status: 'neutral' });
+    });
+  });
+
+  describe('Generazione Verbale Riassuntivo PDF (assemblea conclusa)', () => {
+    it('nomeFileVerbaleAssemblea genera uno slug pulito con data', () => {
+      assert.equal(
+        nomeFileVerbaleAssemblea({
+          titolo: 'Assemblea Ordinaria — Bilancio 2026!',
+          tipo: 'ORDINARIA',
+          data: '2026-11-20T18:00:00.000Z',
+        }),
+        'verbale-assemblea-ordinaria-bilancio-2026-2026-11-20.pdf',
+      );
+      assert.equal(
+        nomeFileVerbaleAssemblea({
+          titolo: null,
+          tipo: 'STRAORDINARIA',
+          data: '2026-05-10T17:30:00.000Z',
+        }),
+        'verbale-assemblea-straordinaria-2026-05-10.pdf',
+      );
+    });
+
+    it('generaHtmlVerbaleAssemblea include intestazione, quorum, presenze, deleghe, ODG, voti nominali e firme', () => {
+      const unitaList: UnitaAssembleaView[] = [
+        {
+          id: 'u1',
+          interno: '1',
+          palazzoNome: 'Palazzo A',
+          scala: 'Scala A',
+          valoreMillesimale: 400,
+          proprietarioId: 'p1',
+          proprietarioNome: 'Mario Rossi',
+        },
+        {
+          id: 'u2',
+          interno: '2',
+          palazzoNome: 'Palazzo A',
+          scala: 'Scala A',
+          valoreMillesimale: 350,
+          proprietarioId: 'p2',
+          proprietarioNome: 'Laura Bianchi',
+        },
+        {
+          id: 'u3',
+          interno: '3',
+          palazzoNome: 'Palazzo A',
+          scala: 'Scala A',
+          valoreMillesimale: 250,
+          proprietarioId: 'p3',
+          proprietarioNome: 'Giulia Verdi',
+        },
+      ];
+
+      const presenzeMap: Record<string, PresenzaUnitaView> = {
+        u1: { unitaId: 'u1', modalita: 'PRESENZA' },
+        u2: {
+          unitaId: 'u2',
+          modalita: 'DELEGA',
+          delegatoUtenteId: 'p1',
+          delegatoNome: 'Mario Rossi',
+        },
+        u3: { unitaId: 'u3', modalita: 'ASSENTE' },
+      };
+
+      const puntiOdg: PuntoOdgAdminView[] = [
+        {
+          id: 'pt1',
+          assembleaId: 'a1',
+          ordine: 1,
+          titoloPunto: 'Approvazione rendiconto 2026',
+          descrizione: 'Esame e approvazione del consuntivo annuale.',
+          votazioneAperta: false,
+        },
+        {
+          id: 'pt2',
+          assembleaId: 'a1',
+          ordine: 2,
+          titoloPunto: 'Rifacimento giardino',
+          descrizione: null,
+          votazioneAperta: false,
+        },
+      ];
+
+      const votiPerPunto: Record<string, Record<string, VotoSceltaAdmin>> = {
+        pt1: { u1: 'FAVOREVOLE', u2: 'FAVOREVOLE' },
+        pt2: { u1: 'CONTRARIO', u2: 'ASTENUTO' },
+      };
+
+      const assemblea: AssembleaAdminView = {
+        id: 'a1',
+        condominioId: 'c1',
+        tabellaMillesimaleId: 't1',
+        tabellaMillesimaleNome: 'Tabella A Generale',
+        titolo: 'Assemblea Ordinaria Bilancio 2026',
+        data: '2026-11-20T18:00:00.000Z',
+        luogo: 'Sala Condominiale Via Roma 10',
+        linkMeet: null,
+        verbaleUrl: null,
+        stato: 'CONCLUSA',
+        tipo: 'ORDINARIA',
+        modalita: 'PRESENZA',
+        createdAt: '2026-11-01T10:00:00.000Z',
+        updatedAt: '2026-11-20T20:00:00.000Z',
+        totalePuntiOdg: 2,
+        votazioniAperte: 0,
+      };
+
+      const html = generaHtmlVerbaleAssemblea({
+        condominioNome: 'Condominio Le Querce',
+        condominioIndirizzo: 'Via Roma 10',
+        condominioCitta: 'Roma',
+        assemblea,
+        convocazione: 'SECONDA',
+        unitaList,
+        presenzeMap,
+        puntiOdg,
+        votiPerPunto,
+        tipiDeliberaPunti: { pt1: 'ORDINARIA', pt2: 'STRAORDINARIA' },
+        dataGenerazione: new Date('2026-11-20T20:15:00.000Z'),
+      });
+
+      assert.ok(html.includes('<!DOCTYPE html>'));
+      assert.ok(html.includes('@page { size: A4; margin: 16mm; }'));
+      assert.ok(html.includes('Condominio Le Querce'));
+      assert.ok(html.includes('Via Roma 10 — Roma'));
+      assert.ok(html.includes('Assemblea Ordinaria Bilancio 2026'));
+      assert.ok(html.includes('CONCLUSA'));
+      assert.ok(html.includes('2ª Convocazione'));
+      assert.ok(html.includes('Assemblea validamente costituita'));
+      assert.ok(html.includes('Delega a Mario Rossi'));
+      assert.ok(html.includes('Approvazione rendiconto 2026'));
+      assert.ok(html.includes('APPROVATA'));
+      assert.ok(html.includes('Rifacimento giardino'));
+      assert.ok(html.includes('RESPINTA'));
+      assert.ok(html.includes('Favorevole'));
+      assert.ok(html.includes('Contrario'));
+      assert.ok(html.includes('Astenuto'));
+      assert.ok(html.includes('Assente'));
+      assert.ok(html.includes("Il Presidente dell'Assemblea"));
+      assert.ok(html.includes("Il Segretario dell'Assemblea"));
+    });
+
+    it('generaHtmlVerbaleAssemblea esegue escape HTML anti-XSS e gestisce ODG vuoto', () => {
+      const html = generaHtmlVerbaleAssemblea({
+        condominioNome: 'Condominio <script>alert(1)</script>',
+        assemblea: {
+          id: 'a2',
+          condominioId: 'c1',
+          tabellaMillesimaleId: null,
+          titolo: 'Assemblea "Speciale" & Test',
+          data: '2026-11-20T18:00:00.000Z',
+          luogo: "Sala 'A' <test>",
+          linkMeet: null,
+          verbaleUrl: null,
+          stato: 'CONCLUSA',
+          tipo: 'STRAORDINARIA',
+          modalita: 'PRESENZA',
+          createdAt: '2026-11-01T10:00:00.000Z',
+          updatedAt: '2026-11-20T20:00:00.000Z',
+          totalePuntiOdg: 0,
+          votazioniAperte: 0,
+        },
+        convocazione: 'PRIMA',
+        unitaList: [],
+        presenzeMap: {},
+        puntiOdg: [],
+        votiPerPunto: {},
+      });
+
+      assert.equal(html.includes('<script>'), false);
+      assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+      assert.ok(html.includes('Assemblea &quot;Speciale&quot; &amp; Test'));
+      assert.ok(html.includes('Nessun punto all’Ordine del Giorno registrato'));
     });
   });
 });
