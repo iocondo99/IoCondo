@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { TypedSupabaseClient } from '@iocondo/supabase-client';
+import {
+  BUCKET_MANUALI_UTENTE,
+  DURATA_LINK_MANUALE_SECONDI,
+  MESSAGGIO_MANUALE_NON_DISPONIBILE,
+} from '../assistenzaLogic.ts';
 import { createAssistenzaService } from '../assistenzaService.ts';
 
 const COND_ID = 'c-01';
@@ -11,13 +16,48 @@ function creaMockDb(options: {
   withPolizza?: boolean;
   withFornitori?: boolean;
   overrides?: Array<{ id: string; titolo: string; numero: string }>;
+  storageError?: boolean;
 } = {}) {
-  const { withAdmin = true, withPolizza = true, withFornitori = true } = options;
+  const { withAdmin = true, withPolizza = true, withFornitori = true, storageError = false } = options;
   let configRow: { id: string; numeri_assistenza: unknown } | null = options.overrides
     ? { id: 'cfg-1', numeri_assistenza: options.overrides }
     : null;
+  const chiamateSignedUrl: Array<{
+    bucket: string;
+    path: string;
+    expiresIn: number;
+    options?: { download?: string | boolean };
+  }> = [];
+  let chiamatoGetPublicUrl = false;
 
   const mockDb = {
+    storage: {
+      from(bucket: string) {
+        return {
+          async createSignedUrl(
+            path: string,
+            expiresIn: number,
+            opts?: { download?: string | boolean },
+          ) {
+            chiamateSignedUrl.push({ bucket, path, expiresIn, options: opts });
+            if (storageError) {
+              return { data: null, error: { message: 'Object not found or RLS denied' } };
+            }
+            const qs = opts?.download ? `&download=${encodeURIComponent(String(opts.download))}` : '';
+            return {
+              data: {
+                signedUrl: `https://storage.example.test/object/sign/${bucket}/${path}?token=abc&exp=${expiresIn}${qs}`,
+              },
+              error: null,
+            };
+          },
+          getPublicUrl() {
+            chiamatoGetPublicUrl = true;
+            return { data: { publicUrl: 'https://public.example.test/never-used.pdf' } };
+          },
+        };
+      },
+    },
     from(table: string) {
       if (table === 'condomini') {
         return {
@@ -183,13 +223,17 @@ function creaMockDb(options: {
     },
   };
 
-  return mockDb as unknown as TypedSupabaseClient;
+  return {
+    db: mockDb as unknown as TypedSupabaseClient,
+    chiamateSignedUrl,
+    getChiamatoGetPublicUrl: () => chiamatoGetPublicUrl,
+  };
 }
 
 describe('assistenzaService', () => {
   it('caricaDatiAssistenza: carica amministrazione, polizza e numeri di emergenza', async () => {
-    const mockDb = creaMockDb({ withAdmin: true, withPolizza: true, withFornitori: true });
-    const service = createAssistenzaService(mockDb);
+    const { db } = creaMockDb({ withAdmin: true, withPolizza: true, withFornitori: true });
+    const service = createAssistenzaService(db);
 
     const dati = await service.caricaDatiAssistenza(COND_ID);
     assert.ok(dati);
@@ -209,8 +253,8 @@ describe('assistenzaService', () => {
   });
 
   it('caricaDatiAssistenza: fallback pulito se admin o polizza mancano', async () => {
-    const mockDb = creaMockDb({ withAdmin: false, withPolizza: false, withFornitori: false });
-    const service = createAssistenzaService(mockDb);
+    const { db } = creaMockDb({ withAdmin: false, withPolizza: false, withFornitori: false });
+    const service = createAssistenzaService(db);
 
     const dati = await service.caricaDatiAssistenza(COND_ID);
     assert.ok(dati);
@@ -222,16 +266,16 @@ describe('assistenzaService', () => {
   });
 
   it('caricaDatiAssistenza: restituisce null se il condominio non esiste', async () => {
-    const mockDb = creaMockDb();
-    const service = createAssistenzaService(mockDb);
+    const { db } = creaMockDb();
+    const service = createAssistenzaService(db);
 
     const dati = await service.caricaDatiAssistenza('id-inesistente');
     assert.equal(dati, null);
   });
 
   it('aggiornaNumeroEmergenza: salva e applica titolo, numero e visibilità personalizzati dall’amministratore', async () => {
-    const mockDb = creaMockDb({ withAdmin: true, withPolizza: false, withFornitori: false });
-    const service = createAssistenzaService(mockDb);
+    const { db } = creaMockDb({ withAdmin: true, withPolizza: false, withFornitori: false });
+    const service = createAssistenzaService(db);
 
     const aggiornati = await service.aggiornaNumeroEmergenza(COND_ID, {
       id: 'default-ascensore',
@@ -245,6 +289,57 @@ describe('assistenzaService', () => {
     assert.equal(asc.titolo, 'Ascensori Italia H24');
     assert.equal(asc.numero, '800 555 111');
     assert.equal(asc.visibile, false);
+  });
+
+  it('creaLinkFirmatoManuale: genera URL firmato di 600s per visualizzazione senza download forzato', async () => {
+    const { db, chiamateSignedUrl, getChiamatoGetPublicUrl } = creaMockDb();
+    const service = createAssistenzaService(db);
+
+    const esito = await service.creaLinkFirmatoManuale('amministratore', 'visualizza');
+    assert.equal(esito.disponibile, true);
+    if (esito.disponibile) {
+      assert.equal(esito.nomeFile, 'ioCondo_Manuale_Amministratore.pdf');
+      assert.ok(esito.signedUrl.includes('ioCondo_Manuale_Amministratore.pdf'));
+    }
+    assert.equal(chiamateSignedUrl.length, 1);
+    assert.deepEqual(chiamateSignedUrl[0], {
+      bucket: BUCKET_MANUALI_UTENTE,
+      path: 'ioCondo_Manuale_Amministratore.pdf',
+      expiresIn: DURATA_LINK_MANUALE_SECONDI,
+      options: undefined,
+    });
+    assert.equal(getChiamatoGetPublicUrl(), false);
+  });
+
+  it('creaLinkFirmatoManuale: genera URL firmato con opzione download per scaricamento PDF', async () => {
+    const { db, chiamateSignedUrl, getChiamatoGetPublicUrl } = creaMockDb();
+    const service = createAssistenzaService(db);
+
+    const esito = await service.creaLinkFirmatoManuale('condomino-portiere', 'scarica');
+    assert.equal(esito.disponibile, true);
+    if (esito.disponibile) {
+      assert.equal(esito.nomeFile, 'ioCondo_Manuale_Condomino_Portiere.pdf');
+      assert.ok(esito.signedUrl.includes('download=ioCondo_Manuale_Condomino_Portiere.pdf'));
+    }
+    assert.equal(chiamateSignedUrl.length, 1);
+    assert.deepEqual(chiamateSignedUrl[0], {
+      bucket: BUCKET_MANUALI_UTENTE,
+      path: 'ioCondo_Manuale_Condomino_Portiere.pdf',
+      expiresIn: DURATA_LINK_MANUALE_SECONDI,
+      options: { download: 'ioCondo_Manuale_Condomino_Portiere.pdf' },
+    });
+    assert.equal(getChiamatoGetPublicUrl(), false);
+  });
+
+  it('creaLinkFirmatoManuale: gestisce file assente o negato da RLS senza errori non gestiti', async () => {
+    const { db } = creaMockDb({ storageError: true });
+    const service = createAssistenzaService(db);
+
+    const esito = await service.creaLinkFirmatoManuale('amministratore', 'visualizza');
+    assert.deepEqual(esito, {
+      disponibile: false,
+      messaggio: MESSAGGIO_MANUALE_NON_DISPONIBILE,
+    });
   });
 });
 

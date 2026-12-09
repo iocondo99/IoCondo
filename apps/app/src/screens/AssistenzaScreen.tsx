@@ -2,8 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Linking, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
+  manualiUtentePerRuolo,
   validaModificaNumeroEmergenza,
   type DatiAssistenza,
+  type ManualeUtenteId,
+  type ManualeUtenteVoce,
+  type ModalitaAperturaManuale,
   type NumeroEmergenza,
 } from '@iocondo/data';
 import {
@@ -22,6 +26,7 @@ import {
   Switch,
   borderWidths,
   colors,
+  feedbackSizes,
   radii,
   space,
   textStyle,
@@ -31,6 +36,7 @@ import {
 import { useAppAttivo } from '@/components/layout/AppShell';
 import { useAccessoConsentito } from '@/components/layout/GuardiaVista';
 import { useProfilo } from '@/context/ProfiloContext';
+import { apriUrlManualeFirmato, scaricaUrlManualeFirmato } from '@/lib/manualiUtente';
 import { services } from '@/services';
 
 const FAQ_ITEMS = [
@@ -80,11 +86,21 @@ function AssistenzaContenuto() {
 
   const puoModificareNumeri =
     vista === 'ADMIN' && (ruoli.has('ADMIN') || Boolean(profilo?.isSuperAdmin));
+  const manualiVisibili = manualiUtentePerRuolo({
+    vista,
+    ruoli,
+    isSuperAdmin: profilo?.isSuperAdmin,
+  });
 
   const [dati, setDati] = useState<DatiAssistenza | null>(null);
   const [caricamento, setCaricamento] = useState(true);
   const [errore, setErrore] = useState(false);
   const [faqAperta, setFaqAperta] = useState(false);
+  const [manualiAperti, setManualiAperti] = useState(false);
+  const [manualeInAzione, setManualeInAzione] = useState<{
+    id: ManualeUtenteId;
+    modalita: ModalitaAperturaManuale;
+  } | null>(null);
 
   const [cardInModifica, setCardInModifica] = useState<NumeroEmergenza | null>(null);
   const [titoloModifica, setTitoloModifica] = useState('');
@@ -181,6 +197,55 @@ function AssistenzaContenuto() {
       });
     } finally {
       setSalvataggioInCorso(false);
+    }
+  };
+
+  const handleAzioneManuale = async (
+    manuale: ManualeUtenteVoce,
+    modalita: ModalitaAperturaManuale,
+  ) => {
+    if (manualeInAzione !== null) return;
+    setManualeInAzione({ id: manuale.id, modalita });
+    try {
+      const esito = await services.assistenza.creaLinkFirmatoManuale(manuale.id, modalita);
+      if (!esito.disponibile) {
+        toast.show({ tone: 'error', message: esito.messaggio });
+        return;
+      }
+
+      if (modalita === 'visualizza') {
+        const aperto = await apriUrlManualeFirmato(esito.signedUrl);
+        if (!aperto) {
+          toast.show({
+            tone: 'error',
+            message: 'Impossibile aprire il manuale. Verifica le impostazioni del browser e riprova.',
+          });
+        }
+        return;
+      }
+
+      const avviato = await scaricaUrlManualeFirmato(esito.signedUrl, esito.nomeFile);
+      if (avviato) {
+        toast.show({
+          tone: 'success',
+          message: `Download di "${manuale.titolo}" avviato.`,
+        });
+      } else {
+        toast.show({
+          tone: 'error',
+          message: 'Impossibile avviare il download del manuale.',
+        });
+      }
+    } catch {
+      toast.show({
+        tone: 'error',
+        message:
+          modalita === 'visualizza'
+            ? 'Impossibile aprire il manuale. Verifica le impostazioni del browser e riprova.'
+            : 'Impossibile avviare il download del manuale.',
+      });
+    } finally {
+      setManualeInAzione(null);
     }
   };
 
@@ -369,6 +434,14 @@ function AssistenzaContenuto() {
               icon="circle-help"
               onPress={() => setFaqAperta(true)}
             />
+            {manualiVisibili.length > 0 ? (
+              <Button
+                variant="primary"
+                label={manualiVisibili.length > 1 ? 'Manuali utente' : 'Manuale utente'}
+                icon="file-text"
+                onPress={() => setManualiAperti(true)}
+              />
+            ) : null}
           </View>
         </View>
       </Card>
@@ -476,6 +549,94 @@ function AssistenzaContenuto() {
               </Text>
             </View>
           ))}
+        </View>
+      </Modal>
+
+      {/* Modale Manuali Utente (PDF visualizzazione e download per ruolo via Supabase Storage) */}
+      <Modal
+        visible={manualiAperti}
+        title={manualiVisibili.length > 1 ? 'Manuali utente' : 'Manuale utente'}
+        description={
+          manualiVisibili.length > 1
+            ? 'Visualizza online o scarica in formato PDF i manuali ufficiali per amministratore, condòmini e portieri.'
+            : 'Visualizza online o scarica in formato PDF il manuale ufficiale per condòmini e portieri.'
+        }
+        onClose={() => {
+          if (manualeInAzione === null) setManualiAperti(false);
+        }}
+        dismissible={manualeInAzione === null}
+        maxWidth={680}
+        actions={
+          <ModalActions>
+            <Button
+              variant="secondary"
+              label="Chiudi"
+              onPress={() => setManualiAperti(false)}
+              disabled={manualeInAzione !== null}
+            />
+          </ModalActions>
+        }
+      >
+        <View style={styles.elencoManuali}>
+          {manualiVisibili.map((manuale) => {
+            const tile =
+              manuale.id === 'amministratore' ? colors.tile.navy : colors.tile.blue;
+            const inVisualizzazione =
+              manualeInAzione?.id === manuale.id && manualeInAzione.modalita === 'visualizza';
+            const inScaricamento =
+              manualeInAzione?.id === manuale.id && manualeInAzione.modalita === 'scarica';
+            return (
+              <View key={manuale.id} style={styles.cardManuale}>
+                <View style={styles.intestazioneManuale}>
+                  <View style={[styles.iconaManuale, { backgroundColor: tile.background }]}>
+                    <Icon name="file-text" size="card" color={tile.foreground} />
+                  </View>
+                  <View style={styles.infoManuale}>
+                    <Text style={[textStyle('h4', breakpoint), styles.titoloManuale]}>
+                      {manuale.titolo}
+                    </Text>
+                    <View style={styles.metaManuale}>
+                      <Badge
+                        status="info"
+                        icon={manuale.id === 'amministratore' ? 'user-cog' : 'users'}
+                        label={manuale.destinatari}
+                      />
+                      <Text style={[textStyle('secondary', breakpoint), styles.versioneManuale]}>
+                        PDF · {manuale.versione}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <Text style={[textStyle('body', breakpoint), styles.descrizioneManuale]}>
+                  {manuale.sottotitolo}
+                </Text>
+
+                <View style={styles.azioniManuale}>
+                  <Button
+                    variant="secondary"
+                    label="Visualizza"
+                    loadingLabel="Apertura…"
+                    icon="eye"
+                    loading={inVisualizzazione}
+                    disabled={manualeInAzione !== null && !inVisualizzazione}
+                    onPress={() => void handleAzioneManuale(manuale, 'visualizza')}
+                    accessibilityHint={`Genera un link temporaneo e apre ${manuale.titolo} in una nuova scheda`}
+                  />
+                  <Button
+                    variant="primary"
+                    label="Scarica PDF"
+                    loadingLabel="Preparazione…"
+                    icon="download"
+                    loading={inScaricamento}
+                    disabled={manualeInAzione !== null && !inScaricamento}
+                    onPress={() => void handleAzioneManuale(manuale, 'scarica')}
+                    accessibilityHint={`Genera un link temporaneo e scarica ${manuale.titolo} in formato PDF`}
+                  />
+                </View>
+              </View>
+            );
+          })}
         </View>
       </Modal>
 
@@ -629,7 +790,10 @@ const styles = StyleSheet.create({
   bloccoAzioneFaq: {
     paddingTop: space[2],
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
     justifyContent: 'flex-start',
+    gap: space[3],
   },
   bloccoNumeri: {
     gap: space[4],
@@ -715,5 +879,58 @@ const styles = StyleSheet.create({
   },
   rispostaFaq: {
     color: colors.text.primary,
+  },
+  elencoManuali: {
+    gap: space[4],
+    paddingBottom: space[2],
+  },
+  cardManuale: {
+    padding: space[4],
+    borderRadius: radii.card,
+    borderWidth: borderWidths.thin,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    gap: space[3],
+  },
+  intestazioneManuale: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: space[3],
+  },
+  iconaManuale: {
+    width: feedbackSizes.tile,
+    height: feedbackSizes.tile,
+    borderRadius: radii.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  infoManuale: {
+    flex: 1,
+    gap: space[2],
+  },
+  titoloManuale: {
+    color: colors.brand.navy,
+  },
+  metaManuale: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space[2],
+  },
+  versioneManuale: {
+    color: colors.text.muted,
+  },
+  descrizioneManuale: {
+    color: colors.text.secondary,
+  },
+  azioniManuale: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    gap: space[3],
+    paddingTop: space[3],
+    borderTopWidth: borderWidths.thin,
+    borderTopColor: colors.border,
   },
 });

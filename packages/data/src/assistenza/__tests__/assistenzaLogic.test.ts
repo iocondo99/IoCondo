@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BUCKET_MANUALI_UTENTE,
+  CATALOGO_MANUALI_UTENTE,
   NUMERI_NAZIONALI_EMERGENZA,
   aggiornaListaOverrides,
   applicaOverrideNumeriEmergenza,
   componiNumeriEmergenza,
   costruisciContattiAmministrazione,
+  manualiUtentePerRuolo,
   parseNumeriAssistenzaOverrides,
+  trovaManualeUtente,
   validaModificaNumeroEmergenza,
   type FornitoreEmergenzaRaw,
   type PolizzaFabbricato,
@@ -135,5 +139,104 @@ test('validaModificaNumeroEmergenza & aggiornaListaOverrides: valida input e agg
   assert.equal(lista2[0].titolo, 'Fabbro Bianchi');
   assert.equal(lista2[0].numero, '+39 06 445566');
   assert.equal(lista2[0].visibile, true);
+});
+
+test('manualiUtentePerRuolo: visibilità e catalogo storage per amministratore, superadmin, condòmino e portiere', () => {
+  assert.equal(BUCKET_MANUALI_UTENTE, 'manuali-utente');
+  assert.equal(CATALOGO_MANUALI_UTENTE.length, 2);
+
+  for (const m of CATALOGO_MANUALI_UTENTE) {
+    assert.equal(m.percorsoStorage.startsWith('/'), false);
+    assert.equal(m.percorsoStorage, m.nomeFile);
+  }
+
+  assert.equal(trovaManualeUtente('amministratore')?.nomeFile, 'ioCondo_Manuale_Amministratore.pdf');
+  assert.equal(
+    trovaManualeUtente('condomino-portiere')?.nomeFile,
+    'ioCondo_Manuale_Condomino_Portiere.pdf',
+  );
+  assert.equal(trovaManualeUtente('inesistente' as never), null);
+
+  // Amministratore in vista ADMIN -> entrambi i manuali
+  const adminLista = manualiUtentePerRuolo({
+    vista: 'ADMIN',
+    ruoli: new Set(['ADMIN']),
+  });
+  assert.deepEqual(
+    adminLista.map((m) => m.id),
+    ['amministratore', 'condomino-portiere'],
+  );
+
+  // Super Admin in vista ADMIN o SUPER_ADMIN -> entrambi i manuali
+  const superAdminLista = manualiUtentePerRuolo({
+    vista: 'SUPER_ADMIN',
+    ruoli: new Set(),
+    isSuperAdmin: true,
+  });
+  assert.deepEqual(
+    superAdminLista.map((m) => m.id),
+    ['amministratore', 'condomino-portiere'],
+  );
+  const superAdminInAdminLista = manualiUtentePerRuolo({
+    vista: 'ADMIN',
+    ruoli: new Set(),
+    isSuperAdmin: true,
+  });
+  assert.deepEqual(
+    superAdminInAdminLista.map((m) => m.id),
+    ['amministratore', 'condomino-portiere'],
+  );
+
+  // Condòmino in vista RESIDENTE -> solo manuale condòmino/portiere
+  const condominoLista = manualiUtentePerRuolo({
+    vista: 'RESIDENTE',
+    ruoli: new Set(['CONDOMINO']),
+  });
+  assert.deepEqual(
+    condominoLista.map((m) => m.id),
+    ['condomino-portiere'],
+  );
+
+  // Portiere in vista RESIDENTE -> solo manuale condòmino/portiere
+  const portiereLista = manualiUtentePerRuolo({
+    vista: 'RESIDENTE',
+    ruoli: new Set(['PORTIERE']),
+  });
+  assert.deepEqual(
+    portiereLista.map((m) => m.id),
+    ['condomino-portiere'],
+  );
+
+  // Ibrido Condòmino + Portiere in vista RESIDENTE -> solo manuale condòmino/portiere
+  const ibridoResidente = manualiUtentePerRuolo({
+    vista: 'RESIDENTE',
+    ruoli: new Set(['CONDOMINO', 'PORTIERE']),
+  });
+  assert.deepEqual(
+    ibridoResidente.map((m) => m.id),
+    ['condomino-portiere'],
+  );
+
+  // Ibrido Admin + Condòmino: cambia in base alla vista scelta
+  const ibridoInResidente = manualiUtentePerRuolo({
+    vista: 'RESIDENTE',
+    ruoli: new Set(['ADMIN', 'CONDOMINO']),
+  });
+  assert.deepEqual(
+    ibridoInResidente.map((m) => m.id),
+    ['condomino-portiere'],
+  );
+  const ibridoInAdmin = manualiUtentePerRuolo({
+    vista: 'ADMIN',
+    ruoli: new Set(['ADMIN', 'CONDOMINO']),
+  });
+  assert.deepEqual(
+    ibridoInAdmin.map((m) => m.id),
+    ['amministratore', 'condomino-portiere'],
+  );
+
+  // Nessun ruolo o vista nulla -> lista vuota
+  assert.deepEqual(manualiUtentePerRuolo({ vista: null, ruoli: new Set(['ADMIN']) }), []);
+  assert.deepEqual(manualiUtentePerRuolo({ vista: 'RESIDENTE', ruoli: new Set() }), []);
 });
 

@@ -1444,6 +1444,19 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
 - [ ] **Cosa fare:** accedere come **Condòmino A**, aprire `/spese/[id]` e premere **"Il mio PDF contabile"**, quindi aprire `/pagamenti` e premere **"Estratto conto PDF"**.
   **Risultato atteso:** il condòmino ottiene il proprio estratto conto PDF multi-pagina relativo esclusivamente alle proprie unità; nessuna possibilità di visualizzare o scaricare i dati di altre unità.
 
+---
+
+## U. Manuali utente (Visualizzazione e Download via Supabase Storage)
+
+- [ ] **Cosa fare:** nel SQL Editor di Supabase eseguire `supabase/da-applicare/30_bucket_manuali_utente.sql` e poi `supabase/da-applicare/30_verifica.sql`; quindi in **Storage → manuali-utente** caricare nella radice del bucket i file `docs/ioCondo_Manuale_Amministratore.pdf` e `docs/ioCondo_Manuale_Condomino_Portiere.pdf` mantenendo i nomi esatti.
+  **Risultato atteso:** tutte le query di `30_verifica.sql` mostrano `OK` (`public = false`, MIME `application/pdf`, helper `private.can_read_manuale_utente` protetta e 4 policy su `storage.objects`); entrambi i PDF compaiono nella radice del bucket `manuali-utente`.
+- [ ] **Cosa fare:** accedere come **Amministratore**, aprire `/admin/assistenza` e verificare nella card **Guida e FAQ** la presenza del pulsante **"Manuali utente"** accanto a **"Consulta guida completa"**, quindi aprirlo e provare **Visualizza** e **Scarica PDF** su entrambi i manuali.
+  **Risultato atteso:** la modale mostra entrambi i manuali (**Manuale utente Amministratore** e **Manuale utente Condòmino e Portiere**); **Visualizza** apre il PDF in nuova scheda tramite link firmato temporaneo e **Scarica PDF** avvia il download diretto del rispettivo file.
+- [ ] **Cosa fare:** accedere come **Condòmino** (e ripetere come **Portiere**), aprire `/assistenza` e verificare il pulsante **"Manuale utente"** accanto a **"Consulta guida completa"**, quindi provare **Visualizza** e **Scarica PDF** e verificare che il manuale Amministratore non sia accessibile nemmeno provando una richiesta diretta su `ioCondo_Manuale_Amministratore.pdf`.
+  **Risultato atteso:** la modale mostra esclusivamente il **Manuale utente Condòmino e Portiere** (entrambi **Visualizza** e **Scarica PDF** funzionano); il manuale Amministratore è nascosto in UI e bloccato lato RLS su Supabase Storage.
+- [ ] **Cosa fare:** verificare su desktop (1440 px), tablet (820 px) e smartphone (390 px) il posizionamento dei pulsanti nella card **Guida e FAQ** e la modale dei manuali.
+  **Risultato atteso:** nessun troncamento o overflow orizzontale, pulsanti leggibili e allineati, focus visibile da tastiera.
+
 
 
 

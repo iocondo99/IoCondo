@@ -288,3 +288,78 @@ export function aggiornaListaOverrides(
   return esistenti.map((o, idx) => (idx === indice ? nuovo : o));
 }
 
+export const BUCKET_MANUALI_UTENTE = 'manuali-utente';
+export const DURATA_LINK_MANUALE_SECONDI = 600;
+export const MESSAGGIO_MANUALE_NON_DISPONIBILE =
+  'Manuale non ancora disponibile nello spazio di archiviazione oppure non accessibile con il tuo ruolo.';
+
+export type ManualeUtenteId = 'amministratore' | 'condomino-portiere';
+export type ModalitaAperturaManuale = 'visualizza' | 'scarica';
+
+export type RisultatoLinkFirmatoManuale =
+  | { disponibile: true; signedUrl: string; nomeFile: string }
+  | { disponibile: false; messaggio: string };
+
+export interface ManualeUtenteVoce {
+  id: ManualeUtenteId;
+  titolo: string;
+  sottotitolo: string;
+  destinatari: string;
+  versione: string;
+  nomeFile: string;
+  percorsoStorage: string;
+}
+
+export const CATALOGO_MANUALI_UTENTE: readonly ManualeUtenteVoce[] = [
+  {
+    id: 'amministratore',
+    titolo: 'Manuale utente Amministratore',
+    sottotitolo:
+      'Guida completa alla gestione del condominio: struttura, tabelle millesimali, inviti, contabilità, manutenzione, comunicazioni, documenti, assemblee e moduli.',
+    destinatari: 'Amministratore',
+    versione: 'Versione 1.2',
+    nomeFile: 'ioCondo_Manuale_Amministratore.pdf',
+    percorsoStorage: 'ioCondo_Manuale_Amministratore.pdf',
+  },
+  {
+    id: 'condomino-portiere',
+    titolo: 'Manuale utente Condòmino e Portiere',
+    sottotitolo:
+      'Guida pratica all’utilizzo dell’app per condòmini e portieri: spese, pagamenti, documenti, comunicazioni, assemblee, segnalazioni e registro pacchi.',
+    destinatari: 'Condòmino e Portiere',
+    versione: 'Versione 1.2',
+    nomeFile: 'ioCondo_Manuale_Condomino_Portiere.pdf',
+    percorsoStorage: 'ioCondo_Manuale_Condomino_Portiere.pdf',
+  },
+];
+
+/** Restituisce la voce di catalogo corrispondente all'ID del manuale, se esistente. */
+export function trovaManualeUtente(id: ManualeUtenteId): ManualeUtenteVoce | null {
+  return CATALOGO_MANUALI_UTENTE.find((m) => m.id === id) ?? null;
+}
+
+/**
+ * Restituisce i manuali utente consultabili e scaricabili in base a vista e ruoli attivi:
+ * - Amministratore (o Super Admin in vista ADMIN/SUPER_ADMIN): entrambi i manuali.
+ * - Condòmino e/o Portiere in vista RESIDENTE: esclusivamente il manuale Condòmino e Portiere.
+ */
+export function manualiUtentePerRuolo(input: {
+  vista: 'SUPER_ADMIN' | 'ADMIN' | 'RESIDENTE' | null;
+  ruoli: ReadonlySet<string>;
+  isSuperAdmin?: boolean;
+}): ManualeUtenteVoce[] {
+  if (
+    (input.vista === 'ADMIN' || input.vista === 'SUPER_ADMIN') &&
+    (input.ruoli.has('ADMIN') || Boolean(input.isSuperAdmin))
+  ) {
+    return [...CATALOGO_MANUALI_UTENTE];
+  }
+  if (
+    input.vista === 'RESIDENTE' &&
+    (input.ruoli.has('CONDOMINO') || input.ruoli.has('PORTIERE'))
+  ) {
+    return CATALOGO_MANUALI_UTENTE.filter((m) => m.id === 'condomino-portiere');
+  }
+  return [];
+}
+

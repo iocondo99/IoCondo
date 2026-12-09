@@ -1,18 +1,25 @@
 import type { TypedSupabaseClient } from '@iocondo/supabase-client';
 import type { Json } from '@iocondo/shared-types';
 import {
+  BUCKET_MANUALI_UTENTE,
+  DURATA_LINK_MANUALE_SECONDI,
+  MESSAGGIO_MANUALE_NON_DISPONIBILE,
   aggiornaListaOverrides,
   applicaOverrideNumeriEmergenza,
   componiNumeriEmergenza,
   costruisciContattiAmministrazione,
   parseNumeriAssistenzaOverrides,
+  trovaManualeUtente,
   validaModificaNumeroEmergenza,
   type ContattiAmministrazione,
   type DatiAssistenza,
   type FornitoreEmergenzaRaw,
+  type ManualeUtenteId,
+  type ModalitaAperturaManuale,
   type NumeroAssistenzaOverride,
   type NumeroEmergenza,
   type PolizzaFabbricato,
+  type RisultatoLinkFirmatoManuale,
 } from './assistenzaLogic.ts';
 
 function isMissingNumeriColumnError(message: string): boolean {
@@ -264,6 +271,39 @@ export function createAssistenzaService(db: TypedSupabaseClient) {
         amministrazione,
         numeriEmergenza,
         polizza,
+      };
+    },
+
+    /**
+     * Genera un link firmato temporaneo (`createSignedUrl`, 600 s, mai `getPublicUrl`)
+     * dal bucket privato `manuali-utente` per visualizzazione inline o download diretto.
+     * L'autorizzazione effettiva per ruolo è garantita dalle policy RLS di Supabase Storage.
+     */
+    async creaLinkFirmatoManuale(
+      manualeId: ManualeUtenteId,
+      modalita: ModalitaAperturaManuale,
+    ): Promise<RisultatoLinkFirmatoManuale> {
+      const manuale = trovaManualeUtente(manualeId);
+      if (!manuale) {
+        return { disponibile: false, messaggio: MESSAGGIO_MANUALE_NON_DISPONIBILE };
+      }
+
+      const opzioni = modalita === 'scarica' ? { download: manuale.nomeFile } : undefined;
+      const { data, error } = await db.storage
+        .from(BUCKET_MANUALI_UTENTE)
+        .createSignedUrl(manuale.percorsoStorage, DURATA_LINK_MANUALE_SECONDI, opzioni);
+
+      if (error || !data?.signedUrl) {
+        return {
+          disponibile: false,
+          messaggio: MESSAGGIO_MANUALE_NON_DISPONIBILE,
+        };
+      }
+
+      return {
+        disponibile: true,
+        signedUrl: data.signedUrl,
+        nomeFile: manuale.nomeFile,
       };
     },
   };
