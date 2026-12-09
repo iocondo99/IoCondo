@@ -264,7 +264,7 @@ export function generaTemplateBollettinoEmesso(
       ${dati.ibanAccredito ? `<tr><td style="color:#475569;">IBAN accredito</td><td style="font-family:monospace;">${escapeHtml(dati.ibanAccredito)}</td></tr>` : ''}
     </table>
     ${righeHtml}
-    <p style="margin:0;color:#475569;font-size:14px;">Puoi consultare il dettaglio completo nella sezione Pagamenti dell'app IoCondo.</p>
+    <p style="margin:0;color:#475569;font-size:14px;">In allegato trova il bollettino in formato PDF. Puoi consultare il dettaglio completo anche nella sezione Pagamenti dell'app IoCondo.</p>
   `;
 
   const footer = costruisciNotaFooter(mittente);
@@ -278,6 +278,8 @@ export function generaTemplateBollettinoEmesso(
     dati.causale ? `- Causale: ${dati.causale}` : null,
     dati.ibanAccredito ? `- IBAN accredito: ${dati.ibanAccredito}` : null,
     ...(dati.righeDescrizione ?? []).map((r) => `  * ${r}`),
+    '',
+    "In allegato trova il bollettino in formato PDF. Puoi consultare il dettaglio completo anche nella sezione Pagamenti dell'app IoCondo.",
     '',
     footer.text,
   ].filter((l): l is string => l !== null);
@@ -335,6 +337,7 @@ export function generaTemplateConvocazioneAssemblea(
     </table>
     <h2 style="margin:0 0 8px 0;font-size:16px;color:#0D3B66;">Ordine del giorno</h2>
     ${odgHtml}
+    <p style="margin:0;color:#475569;font-size:14px;">In allegato trova l'avviso ufficiale di convocazione in formato PDF (comprensivo di modulo delega stampabile).</p>
   `;
 
   const footer = costruisciNotaFooter(mittente);
@@ -351,6 +354,8 @@ export function generaTemplateConvocazioneAssemblea(
     ...(dati.puntiOdg.length
       ? dati.puntiOdg.map((p, idx) => `${p.ordine ?? idx + 1}. ${p.titolo}${p.descrizione ? ` - ${p.descrizione}` : ''}`)
       : ['Disponibile in piattaforma.']),
+    '',
+    "In allegato trova l'avviso ufficiale di convocazione in formato PDF (comprensivo di modulo delega stampabile).",
     '',
     footer.text,
   ].filter((l): l is string => l !== null);
@@ -465,7 +470,7 @@ export function generaTemplateEstrattoContoCondomino(
       ${hasImporti ? `<tr><td style="color:#475569;">Rate versate</td><td>${escapeHtml(formattaEuroDaCentesimi(dati.rateVersateCent!))}</td></tr>` : ''}
       ${saldoLabel ? `<tr><td style="color:#475569;">Saldo conguaglio</td><td style="font-weight:700;color:#0D3B66;">${escapeHtml(saldoLabel)}</td></tr>` : ''}
     </table>
-    <p style="margin:0;color:#475569;font-size:14px;">Il documento PDF è strettamente personale ed è consultabile esclusivamente dal Suo profilo nella sezione <strong>Documenti</strong> dell'app IoCondo.</p>
+    <p style="margin:0;color:#475569;font-size:14px;">In allegato trova il documento PDF strettamente personale, consultabile in ogni momento anche nella sezione <strong>Documenti</strong> dell'app IoCondo.</p>
   `;
 
   const footer = costruisciNotaFooter(mittente);
@@ -479,7 +484,7 @@ export function generaTemplateEstrattoContoCondomino(
     hasImporti ? `- Rate versate: ${formattaEuroDaCentesimi(dati.rateVersateCent!)}` : null,
     saldoLabel ? `- Saldo conguaglio: ${saldoLabel}` : null,
     '',
-    "Il documento PDF è strettamente riservato ed è consultabile nella sezione Documenti dell'app IoCondo.",
+    "In allegato trova il documento PDF strettamente personale, consultabile in ogni momento anche nella sezione Documenti dell'app IoCondo.",
     '',
     footer.text,
   ].filter((l): l is string => l !== null);

@@ -52,6 +52,7 @@ export * from './superadmin/telemetriaLogic';
 export * from './superadmin/telemetriaService';
 export * from './email/codaEmailLogic';
 export * from './email/codaEmailService';
+export * from './email/pdfAllegatiEmail';
 export * from './security/redact';
 export * from './security/tokenCrypto';
 

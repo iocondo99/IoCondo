@@ -64,6 +64,8 @@ test('generaTemplateBollettinoEmesso: include dati, escape HTML e nota footer', 
   assert.match(res.htmlBody, /15\/12\/2026/);
   assert.match(res.htmlBody, /Rata 3 &lt;Ordinaria&gt;/);
   assert.match(res.htmlBody, /IT60X0542811101000000123456/);
+  assert.match(res.htmlBody, /In allegato trova il bollettino in formato PDF/);
+  assert.match(res.textBody, /In allegato trova il bollettino in formato PDF/);
   assert.match(
     res.textBody,
     /Inviato per conto di Laura Verdi \(IoCondo\)\. Per rispondere utilizza il tasto Rispondi \(destinatario: laura\.verdi@studio\.it\)\./,
@@ -93,7 +95,9 @@ test('generaTemplateConvocazioneAssemblea: include convocazioni, luogo e ODG', (
   assert.match(res.oggetto, /Convocazione Assemblea Ordinaria/);
   assert.match(res.htmlBody, /Sala condominiale/);
   assert.match(res.htmlBody, /Approvazione rendiconto/);
+  assert.match(res.htmlBody, /In allegato trova l'avviso ufficiale di convocazione in formato PDF/);
   assert.match(res.textBody, /1\. Approvazione rendiconto - Esercizio 2025/);
+  assert.match(res.textBody, /In allegato trova l'avviso ufficiale di convocazione in formato PDF/);
   assert.match(res.textBody, /mario@rossi\.it/);
 
   const custom = generaTemplateConvocazioneAssemblea(
@@ -133,6 +137,7 @@ test('generaTemplateComunicazioneImportante: include contesto chiaro, destinatar
   assert.match(res.htmlBody, /Oggetto avviso.*Chiusura acqua programmata/);
   assert.match(res.htmlBody, /Domani dalle 09:00 alle 12:00\.<br>Grazie per la collaborazione\./);
   assert.match(res.htmlBody, /sezione <strong>Comunicazioni<\/strong>/);
+  assert.equal(/in allegato/i.test(res.htmlBody), false);
   assert.match(res.textBody, /nuova comunicazione importante per il condominio Condominio Sole/i);
   assert.match(res.textBody, /Domani dalle 09:00 alle 12:00\./);
 });
@@ -184,5 +189,6 @@ test('generaTemplateEstrattoContoCondomino: genera email riservata con riepilogo
   assert.match(res.oggetto, /Estratto conto personale 2026/);
   assert.match(res.htmlBody, /Palazzo A · Int\. 1/);
   assert.match(res.htmlBody, /Debito € 50,00/);
-  assert.match(res.textBody, /strettamente riservato/i);
+  assert.match(res.htmlBody, /In allegato trova il documento PDF strettamente personale/);
+  assert.match(res.textBody, /In allegato trova il documento PDF strettamente personale/i);
 });

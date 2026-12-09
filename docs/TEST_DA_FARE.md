@@ -1457,6 +1457,19 @@ Voci note ma non urgenti: verificale prima di passare a utenti reali.
 - [ ] **Cosa fare:** verificare su desktop (1440 px), tablet (820 px) e smartphone (390 px) il posizionamento dei pulsanti nella card **Guida e FAQ** e la modale dei manuali.
   **Risultato atteso:** nessun troncamento o overflow orizzontale, pulsanti leggibili e allineati, focus visibile da tastiera.
 
+---
+
+## V. Allegati PDF reali nelle email (`accoda-email` e `invia-coda-email`)
+
+- [ ] **Cosa fare:** fare il deploy delle Edge Functions aggiornate (`npx supabase functions deploy accoda-email` e `npx supabase functions deploy invia-coda-email`).
+  **Risultato atteso:** entrambe le funzioni risultano aggiornate e attive su Supabase.
+- [ ] **Cosa fare:** da `/admin/contabilita` → scheda **Rendiconto**, inviare un **Estratto conto riservato** con spunta su **"Invia anche notifica email privata"** (ed eseguire o attendere l'elaborazione della coda in `/admin/coda-email`).
+  **Risultato atteso:** nella casella Gmail del destinatario arriva l'email con il vero file `.pdf` dell'estratto conto allegato apribile (non HTML), identico a quello salvato in `documenti-condominio`.
+- [ ] **Cosa fare:** da `/admin/contabilita`, emettere un **Bollettino** con l'opzione di invio email attiva e verificarne l'invio in `/admin/coda-email`.
+  **Risultato atteso:** il condòmino riceve l'email con in allegato il file `bollettino-<anno>-<num>.pdf` completo di righe, importo, scadenza, causale e IBAN.
+- [ ] **Cosa fare:** da `/admin/assemblee/[id]`, inviare una **Convocazione assemblea** via email e poi pubblicare una **Comunicazione importante** con invio email da `/admin/comunicazioni`.
+  **Risultato atteso:** la convocazione arriva con il file `convocazione-assemblea-*.pdf` allegato (con ODG e modulo delega), mentre la comunicazione importante arriva come semplice email HTML senza allegato PDF.
+
 
 
 
