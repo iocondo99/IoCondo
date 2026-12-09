@@ -1,7 +1,11 @@
 // Utility pure per la gestione email nelle Edge Functions (mittente amministratore, template HTML/testo, backoff).
-// Canale di invio: SMTP Gmail (vedi inviaViaGmail in fondo al file).
+// Canale di invio: SMTP Gmail nativo over TLS (vedi inviaViaGmail in fondo al file).
 
-import { SMTPClient } from 'https://deno.land/x/denomailer@1.6.0/mod.ts';
+import {
+  costruisciMessaggioMimeRfc5322,
+  dotStuffSmtp,
+  encodeBase64Utf8,
+} from './mimeRfc5322.ts';
 import { isPdfBinarioValido, sanitizzaNomeFileAllegato } from './pdfAllegati.ts';
 
 export type TipoEventoEmail =
@@ -469,7 +473,7 @@ export function generaTemplateEstrattoContoCondomino(
 
 
 // ---------------------------------------------------------------------------
-// Invio via SMTP Gmail (denomailer) — canale unico per TUTTE le email dell'app.
+// Invio via SMTP Gmail nativo TLS (porta 465) — canale unico per TUTTE le email dell'app.
 // Le credenziali vivono solo come secret della funzione, mai nel client né in git:
 //   GMAIL_USER          -> account Gmail dedicato (es. iocondo.noreply@gmail.com)
 //   GMAIL_APP_PASSWORD  -> App Password (16 caratteri) generata da Google con 2FA attiva
@@ -501,6 +505,13 @@ interface GmailCredenziali {
   from: string;
 }
 
+const SMTP_GMAIL_HOST = 'smtp.gmail.com';
+const SMTP_GMAIL_PORT = 465;
+const SMTP_TIMEOUT_MS = 25_000;
+const SMTP_DATA_TIMEOUT_MS = 60_000;
+const smtpTextEncoder = new TextEncoder();
+const smtpTextDecoder = new TextDecoder();
+
 /** Legge le credenziali Gmail dai secret. Senza di esse l'invio non è possibile. */
 export function leggiCredenzialiGmail(): GmailCredenziali {
   const user = (Deno.env.get('GMAIL_USER') ?? '').trim();
@@ -514,33 +525,185 @@ export function leggiCredenzialiGmail(): GmailCredenziali {
 }
 
 /**
- * Determina l'header From effettivo. La casella reale è SEMPRE quella Gmail
- * autenticata (GMAIL_USER / EMAIL_FROM): Gmail non consente di inviare da un
- * altro indirizzo. Se `from` è un semplice display name (senza <indirizzo>),
- * lo si abbina alla casella reale -> `Nome Mittente <casella-gmail>`.
+ * Rimuove caratteri di controllo dagli header RFC 5322 per prevenire header injection.
  */
 export function stripHeaderControl(value: string): string {
   return value.replace(/[\r\n\0]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function risolviFrom(from: string | undefined, fallbackReale: string): string {
+function risolviFromParti(
+  from: string | undefined,
+  fallbackReale: string,
+): { displayName: string | null; address: string } {
   const fallbackPulito = stripHeaderControl(fallbackReale);
+  const matchFallback = fallbackPulito.match(/<([^>]+)>/);
+  const fallbackAddr = stripHeaderControl(matchFallback ? matchFallback[1]! : fallbackPulito);
+  const fallbackDisplay = matchFallback
+    ? stripHeaderControl(fallbackPulito.slice(0, fallbackPulito.indexOf('<')).replace(/["<>]/g, ''))
+    : '';
+
   const v = stripHeaderControl(from ?? '');
-  if (!v) return fallbackPulito;
-  // Estrae la casella reale dal fallback (puo' essere "Nome <casella>" o "casella").
-  const match = fallbackPulito.match(/<([^>]+)>/);
-  const casella = stripHeaderControl(match ? match[1]! : fallbackPulito);
+  if (!v) {
+    return { displayName: fallbackDisplay || null, address: fallbackAddr };
+  }
+
   if (v.includes('<') && v.includes('>')) {
     const inner = v.match(/<([^>]+)>/);
     const addr = stripHeaderControl(inner?.[1] ?? '');
     if (isEmailValida(addr)) {
       const displayPart = stripHeaderControl(v.slice(0, v.indexOf('<')).replace(/["<>]/g, ''));
-      return displayPart ? `${displayPart} <${addr}>` : addr;
+      return { displayName: displayPart || null, address: addr };
     }
-    return fallbackPulito;
+    return { displayName: fallbackDisplay || null, address: fallbackAddr };
   }
+
+  if (isEmailValida(v)) {
+    return { displayName: fallbackDisplay || null, address: v };
+  }
+
   const nomePulito = stripHeaderControl(v.replace(/[<>"]/g, ''));
-  return nomePulito ? `${nomePulito} <${casella}>` : fallbackPulito;
+  return {
+    displayName: nomePulito || fallbackDisplay || null,
+    address: fallbackAddr,
+  };
+}
+
+async function conTimeout<T>(promise: Promise<T>, ms: number, fase: string): Promise<T> {
+  let timerId: number | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => {
+          reject(new Error(`Timeout SMTP durante ${fase}`));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+    }
+  }
+}
+
+async function writeAllTls(
+  conn: Deno.TlsConn,
+  bytes: Uint8Array,
+  timeoutMs: number,
+  fase: string,
+): Promise<void> {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = await conTimeout(conn.write(bytes.subarray(offset)), timeoutMs, fase);
+    if (written <= 0) {
+      throw new Error(`Scrittura SMTP interrotta durante ${fase}`);
+    }
+    offset += written;
+  }
+}
+
+function creaLettoreSmtp(conn: Deno.TlsConn) {
+  let buffer = '';
+  const chunk = new Uint8Array(4096);
+
+  async function leggiRiga(fase: string): Promise<string> {
+    while (true) {
+      const lfIndex = buffer.indexOf('\n');
+      if (lfIndex !== -1) {
+        const line = buffer.slice(0, lfIndex).replace(/\r$/, '');
+        buffer = buffer.slice(lfIndex + 1);
+        return line;
+      }
+
+      const n = await conTimeout(conn.read(chunk), SMTP_TIMEOUT_MS, fase);
+      if (n === null) {
+        if (buffer.length > 0) {
+          const ultima = buffer.replace(/\r$/, '');
+          buffer = '';
+          return ultima;
+        }
+        throw new Error(`Connessione SMTP chiusa inattesamente durante ${fase}`);
+      }
+      buffer += smtpTextDecoder.decode(chunk.subarray(0, n), { stream: true });
+    }
+  }
+
+  return async function leggiRisposta(fase: string): Promise<number> {
+    let codiceAtteso: number | null = null;
+    while (true) {
+      const riga = await leggiRiga(fase);
+      const m = /^(\d{3})([- ]?)(.*)$/.exec(riga);
+      if (!m) {
+        throw new Error(`Risposta SMTP non valida durante ${fase}`);
+      }
+      const codice = Number(m[1]);
+      if (codiceAtteso === null) {
+        codiceAtteso = codice;
+      }
+      const separatore = m[2];
+      if (separatore !== '-') {
+        return codice;
+      }
+    }
+  };
+}
+
+async function inviaSmtpGmailTls(params: {
+  credenziali: GmailCredenziali;
+  envelopeFrom: string;
+  envelopeTo: string;
+  rawMime: string;
+}): Promise<void> {
+  const conn = await conTimeout(
+    Deno.connectTls({ hostname: SMTP_GMAIL_HOST, port: SMTP_GMAIL_PORT }),
+    SMTP_TIMEOUT_MS,
+    'CONNECT',
+  );
+
+  const leggiRisposta = creaLettoreSmtp(conn);
+
+  async function comando(
+    cmd: string,
+    codiciAttesi: number[],
+    fase: string,
+    timeoutMs: number = SMTP_TIMEOUT_MS,
+  ): Promise<void> {
+    await writeAllTls(conn, smtpTextEncoder.encode(cmd), timeoutMs, fase);
+    const code = await leggiRisposta(fase);
+    if (!codiciAttesi.includes(code)) {
+      throw new Error(`Errore SMTP durante ${fase} (codice ${code})`);
+    }
+  }
+
+  try {
+    const greetingCode = await leggiRisposta('GREETING');
+    if (greetingCode !== 220) {
+      throw new Error(`Errore SMTP durante GREETING (codice ${greetingCode})`);
+    }
+
+    await comando('EHLO iocondo.app\r\n', [250], 'EHLO');
+    await comando('AUTH LOGIN\r\n', [334], 'AUTH_LOGIN');
+    await comando(`${encodeBase64Utf8(params.credenziali.user)}\r\n`, [334], 'AUTH_USER');
+    await comando(`${encodeBase64Utf8(params.credenziali.password)}\r\n`, [235], 'AUTH_PASS');
+    await comando(`MAIL FROM:<${params.envelopeFrom}>\r\n`, [250], 'MAIL_FROM');
+    await comando(`RCPT TO:<${params.envelopeTo}>\r\n`, [250, 251], 'RCPT_TO');
+    await comando('DATA\r\n', [354], 'DATA');
+
+    const payloadSmtp = `${dotStuffSmtp(params.rawMime)}\r\n.\r\n`;
+    await comando(payloadSmtp, [250], 'DATA_PAYLOAD', SMTP_DATA_TIMEOUT_MS);
+
+    try {
+      await comando('QUIT\r\n', [221], 'QUIT');
+    } catch {
+      /* chiusura best-effort dopo 250 OK */
+    }
+  } finally {
+    try {
+      conn.close();
+    } catch {
+      /* chiusura best-effort */
+    }
+  }
 }
 
 /**
@@ -548,81 +711,55 @@ function risolviFrom(from: string | undefined, fallbackReale: string): string {
  * connessione per invocazione. Rilancia in caso di errore così il chiamante
  * può gestire retry/stato. Nessun dato personale nei log.
  */
-/**
- * Toglie spazi a fine riga e righe vuote: con la codifica quoted-printable dell'invio diventerebbero
- * "=20" visibili nel messaggio.
- */
-function compattaRighe(testo: string): string {
-  return testo
-    .split(/\r?\n/)
-    .map((riga) => riga.replace(/[ \t]+$/g, ''))
-    .filter((riga, i, tutte) => riga.trim() !== '' || (i > 0 && tutte[i - 1]!.trim() !== ''))
-    .join('\n')
-    .trim();
-}
-
-function compattaHtml(html: string): string {
-  return html
-    .split(/\r?\n/)
-    .map((riga) => riga.trim())
-    .filter((riga) => riga !== '')
-    .join('\n');
-}
-
 export async function inviaViaGmail(
   messaggio: GmailMessaggio,
   credenziali: GmailCredenziali = leggiCredenzialiGmail(),
 ): Promise<void> {
-  const client = new SMTPClient({
-    connection: {
-      hostname: 'smtp.gmail.com',
-      port: 465,
-      tls: true,
-      auth: { username: credenziali.user, password: credenziali.password },
-    },
+  const toPulito = stripHeaderControl(messaggio.to).toLowerCase();
+  if (!isEmailValida(toPulito)) {
+    throw new Error('Destinatario email non valido');
+  }
+  const subjectPulito = stripHeaderControl(messaggio.subject);
+  if (!subjectPulito) {
+    throw new Error('Oggetto email non valido');
+  }
+  const replyToPulito = messaggio.replyTo
+    ? stripHeaderControl(messaggio.replyTo).toLowerCase()
+    : undefined;
+  if (replyToPulito && !isEmailValida(replyToPulito)) {
+    throw new Error('Reply-To non valido');
+  }
+
+  const allegatiPronti = (messaggio.attachments ?? []).map((allegato) => {
+    if (!isPdfBinarioValido(allegato.content)) {
+      throw new Error('Allegato PDF non valido');
+    }
+    return {
+      filename: sanitizzaNomeFileAllegato(allegato.filename),
+      content: allegato.content,
+      contentType: 'application/pdf' as const,
+    };
   });
 
-  try {
-    const toPulito = stripHeaderControl(messaggio.to).toLowerCase();
-    if (!isEmailValida(toPulito)) {
-      throw new Error('Destinatario email non valido');
-    }
-    const subjectPulito = stripHeaderControl(messaggio.subject);
-    if (!subjectPulito) {
-      throw new Error('Oggetto email non valido');
-    }
-    const replyToPulito = messaggio.replyTo ? stripHeaderControl(messaggio.replyTo).toLowerCase() : undefined;
-    if (replyToPulito && !isEmailValida(replyToPulito)) {
-      throw new Error('Reply-To non valido');
-    }
+  const fromParti = risolviFromParti(messaggio.from, credenziali.from);
+  const envelopeFromRaw = stripHeaderControl(credenziali.user);
+  const envelopeFrom = isEmailValida(envelopeFromRaw) ? envelopeFromRaw : fromParti.address;
 
-    const allegatiPronti = (messaggio.attachments ?? []).map((allegato) => {
-      if (!isPdfBinarioValido(allegato.content)) {
-        throw new Error('Allegato PDF non valido');
-      }
-      return {
-        filename: sanitizzaNomeFileAllegato(allegato.filename),
-        content: allegato.content,
-        contentType: 'application/pdf',
-        encoding: 'binary' as const,
-      };
-    });
+  const rawMime = costruisciMessaggioMimeRfc5322({
+    fromDisplayName: fromParti.displayName,
+    fromAddress: fromParti.address,
+    to: toPulito,
+    replyTo: replyToPulito,
+    subject: subjectPulito,
+    text: messaggio.text ?? "Questa email richiede un client che supporti l'HTML.",
+    html: messaggio.html,
+    attachments: allegatiPronti,
+  });
 
-    await client.send({
-      from: risolviFrom(messaggio.from, credenziali.from),
-      to: toPulito,
-      subject: subjectPulito,
-      // denomailer: 'content' per il testo, 'html' per la versione HTML.
-      content: compattaRighe(messaggio.text ?? "Questa email richiede un client che supporti l'HTML."),
-      ...(messaggio.html ? { html: compattaHtml(messaggio.html) } : {}),
-      ...(replyToPulito ? { replyTo: replyToPulito } : {}),
-      ...(allegatiPronti.length > 0 ? { attachments: allegatiPronti } : {}),
-    });
-  } finally {
-    try {
-      await client.close();
-    } catch {
-      /* chiusura best-effort */
-    }
-  }
+  await inviaSmtpGmailTls({
+    credenziali,
+    envelopeFrom,
+    envelopeTo: toPulito,
+    rawMime,
+  });
 }
