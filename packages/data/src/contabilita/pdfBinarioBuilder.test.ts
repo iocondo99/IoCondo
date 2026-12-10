@@ -70,3 +70,73 @@ test('PdfDocumentoA4Builder genera un PDF multi-pagina valido con xref e %%EOF',
   assert.ok(text.includes(`Foglio 1 di ${pageMatches.length}`));
   assert.ok(text.includes(`Foglio ${pageMatches.length} di ${pageMatches.length}`));
 });
+
+test('badge RISERVATO AL SOLO CONDOMINO non si sovrappone a titolo ne a data nel sottotitolo', () => {
+  const pdf = new PdfDocumentoA4Builder();
+  pdf.nuovoFoglio({
+    condominio: 'Condominio Monteverde',
+    titoloFoglio: 'Estratto Conto Individuale del Condomino',
+    sottotitolo:
+      'Condomino Int. 1 | Palazzina A · Scala A · Int. 1 | Esercizio 2026 (01/01/2026 - 31/12/2026)',
+    etichettaRiservato: 'RISERVATO AL SOLO CONDOMINO',
+  });
+
+  const text = decodificaAsciiLossy(pdf.build());
+  const badgeMatch = /0\.725 0\.110 0\.110 rg ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re f/.exec(text);
+  assert.ok(badgeMatch, 'rettangolo rosso RISERVATO mancante');
+  const badgeY = Number(badgeMatch[2]);
+
+  const titleMatch = /1 0 0 1 [\d.]+ ([\d.]+) Tm \(Estratto Conto Individuale del Condomino\) Tj/.exec(text);
+  assert.ok(titleMatch, 'titolo foglio mancante');
+  const titoloY = Number(titleMatch[1]);
+
+  const subMatch =
+    /1 0 0 1 [\d.]+ ([\d.]+) Tm \((?:\\.|[^)])*01\/01\/2026 - 31\/12\/2026(?:\\.|[^)])*\) Tj/.exec(
+      text,
+    );
+  assert.ok(subMatch, 'sottotitolo con data esercizio mancante');
+  const subY = Number(subMatch[1]);
+
+  assert.ok(
+    badgeY > titoloY + 9,
+    `badge (y=${badgeY}) deve stare sopra al titolo (y=${titoloY})`,
+  );
+  assert.ok(
+    badgeY > subY + 12,
+    `badge (y=${badgeY}) non deve coprire il sottotitolo con la data (y=${subY})`,
+  );
+});
+
+test('sottotitolo lungo oltre 110 caratteri va a capo dentro i limiti verticali del banner blu navy', () => {
+  const pdf = new PdfDocumentoA4Builder();
+  const subLungo =
+    'Condomino Int. 12 | Palazzina Principale Torre Nord · Scala B · Piano 4 · Interno 12 | Esercizio 2026 (01/01/2026 - 31/12/2026)';
+  assert.ok(subLungo.length > 110);
+
+  pdf.nuovoFoglio({
+    condominio: 'Condominio Residenziale Monteverde Alto',
+    titoloFoglio: 'Estratto Conto Individuale del Condomino',
+    sottotitolo: subLungo,
+    etichettaRiservato: 'RISERVATO AL SOLO CONDOMINO',
+  });
+
+  const text = decodificaAsciiLossy(pdf.build());
+  const bannerMatch = /0\.051 0\.231 0\.400 rg ([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re f/.exec(text);
+  assert.ok(bannerMatch, 'rettangolo banner blu navy mancante');
+  const bannerY = Number(bannerMatch[2]);
+  const bannerH = Number(bannerMatch[4]);
+  const bannerTop = bannerY + bannerH;
+
+  const righeSubMatch = [
+    ...text.matchAll(/0\.878 0\.949 0\.996 rg 1 0 0 1 [\d.]+ ([\d.]+) Tm \(((?:\\.|[^)])+)\) Tj/g),
+  ];
+  assert.equal(righeSubMatch.length, 2, 'il sottotitolo lungo deve essere spezzato su 2 righe');
+
+  const subY1 = Number(righeSubMatch[0]![1]);
+  const subY2 = Number(righeSubMatch[1]![1]);
+  assert.ok(subY2 < subY1, `la seconda riga (${subY2}) deve stare sotto la prima (${subY1})`);
+  assert.ok(
+    bannerY < subY2 && subY1 < bannerTop,
+    `entrambe le righe del sottotitolo (${subY2}, ${subY1}) devono restare dentro [${bannerY}, ${bannerTop}]`,
+  );
+});

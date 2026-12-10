@@ -332,20 +332,52 @@ export class PdfDocumentoA4Builder {
     this.ultimaIntestazione = intestazione;
     this.iniziaPaginaVuota();
 
-    const bannerH = intestazione.etichettaRiservato ? 62 : 52;
-    const bannerY = this.y - bannerH;
+    const topY = this.y;
+    const badgeText = intestazione.etichettaRiservato?.trim() || '';
+    const badgeW = badgeText
+      ? Math.min(220, Math.max(150, Math.ceil(stimaLarghezzaTesto(badgeText, 7.5, true) * 1.08 + 18)))
+      : 0;
+    const badgeH = 15;
+    const badgeX = MARGIN_LEFT + CONTENT_WIDTH - badgeW - 10;
+    const badgeY = topY - 21;
+
+    const maxCondoW = badgeText ? CONTENT_WIDTH - badgeW - 32 : CONTENT_WIDTH - 24;
+    const condoLine = spezzaParole(intestazione.condominio.toUpperCase(), maxCondoW, 8.5, true)[0] ?? '';
+
+    const titoloLinesRaw = spezzaParole(intestazione.titoloFoglio, CONTENT_WIDTH - 24, 13, true);
+    const titoloLines = titoloLinesRaw.length > 0 ? titoloLinesRaw : [''];
+    const titoloY = topY - 35;
+
+    const subLinesRaw = spezzaParole(intestazione.sottotitolo, CONTENT_WIDTH - 24, 8.5, false);
+    const subLines = subLinesRaw.length > 0 ? subLinesRaw : [''];
+    const subStartY = titoloY - (titoloLines.length - 1) * 15 - 14;
+
+    const ultimaSubY = subStartY - (subLines.length - 1) * 11;
+    const bannerY = ultimaSubY - 9;
+    const bannerH = topY - bannerY;
+
     this.drawRect(MARGIN_LEFT, bannerY, CONTENT_WIDTH, bannerH, '#0D3B66', null);
 
-    this.pushTesto(MARGIN_LEFT + 12, this.y - 16, intestazione.condominio.toUpperCase(), 8.5, true, '#CCFBF1');
-    this.pushTesto(MARGIN_LEFT + 12, this.y - 32, intestazione.titoloFoglio, 13, true, '#FFFFFF');
-    this.pushTesto(MARGIN_LEFT + 12, this.y - 45, intestazione.sottotitolo, 8.5, false, '#E0F2FE');
-
-    if (intestazione.etichettaRiservato) {
-      const badgeW = 195;
-      const badgeX = MARGIN_LEFT + CONTENT_WIDTH - badgeW - 10;
-      this.drawRect(badgeX, bannerY + 8, badgeW, 16, '#B91C1C', null);
-      this.pushTesto(badgeX + 8, bannerY + 13, intestazione.etichettaRiservato, 7.5, true, '#FFFFFF');
+    if (condoLine) {
+      this.pushTesto(MARGIN_LEFT + 12, topY - 16, condoLine, 8.5, true, '#CCFBF1');
     }
+
+    if (badgeText) {
+      this.drawRect(badgeX, badgeY, badgeW, badgeH, '#B91C1C', null);
+      this.pushTesto(badgeX + 9, badgeY + 4.5, badgeText, 7.5, true, '#FFFFFF');
+    }
+
+    titoloLines.forEach((ln, idx) => {
+      if (ln) {
+        this.pushTesto(MARGIN_LEFT + 12, titoloY - idx * 15, ln, 13, true, '#FFFFFF');
+      }
+    });
+
+    subLines.forEach((ln, idx) => {
+      if (ln) {
+        this.pushTesto(MARGIN_LEFT + 12, subStartY - idx * 11, ln, 8.5, false, '#E0F2FE');
+      }
+    });
 
     this.y = bannerY - 14;
     return this;
